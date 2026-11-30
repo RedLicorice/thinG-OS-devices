@@ -64,7 +64,7 @@ static const rfp_chip_t CHIPS0[] = {
 };
 static const rfp_chip_t CHIPS_NONE[] = {{0, NULL}};
 static const rfp_pad_t PADS_I2C1[] = {
-        {"3V3", V}, {"TX", O}, {"RX", O}, {"9", SC}, {"0", O}, {"G", G}, {"-", O},
+        {"3V3", V}, {"TX", O}, {"RX", O}, {"9", SC}, {"0", O}, {"G", G},  {"-", O},
         {"3", O},   {"4", O},  {"5", O},  {"6", O},  {"7", O}, {"8", SD}, {"BAT", O},
 };
 static const rfp_i2c_t I2C[] = {
