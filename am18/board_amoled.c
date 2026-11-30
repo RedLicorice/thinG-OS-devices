@@ -24,6 +24,7 @@
 
 #if CONFIG_TFN_TARGET_AMOLED18
 
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -845,6 +846,10 @@ static void tp_find(void)
     ESP_LOGI(TAG, "touch: CST816 type at 0x%02X, chip ID 0x%02X", CST_ADDR, id);
 }
 
+int board_touch_max(void)
+{
+    return s_cst ? 1 : 2;  // (the CST816 type reports one point; the FT3168 two)
+}
 int board_touch_points(int *x, int *y, int max)
 {
     uint8_t buf[1 + 6 * 2];
@@ -910,9 +915,15 @@ int board_touch_points(int *x, int *y, int max)
     if (points > 2) {
         points = 0;
     }
-    if (s_cst && points > 1) {
-        points = 1;  // (the CST816 reports one point)
+    // THE CST816 reports one point. With a count of 2 (a second finger: the StopWatch CST820 does it, board_am175.c),
+    // the first point stays at its last place of one finger and the second is its mirror through the centre.
+    const bool two = s_cst && points > 1;
+    if (two) {
+        points = 1;
     }
+    static int s_one_x, s_one_y;
+    static bool s_one_ok, s_had;
+    static int64_t s_settle;
     int n = 0;
     for (int i = 0; i < points && n < max; i++) {
         const uint8_t *p = buf + 1 + 6 * i;
@@ -924,11 +935,42 @@ int board_touch_points(int *x, int *y, int max)
         int px = (tx - PIC_X0) * 5 / 7, py = ty * 5 / 7;
         x[n] = px < 0 ? 0 : px >= LCD_W ? LCD_W - 1 : px;
         y[n] = py < 0 ? 0 : py >= LCD_H ? LCD_H - 1 : py;
+        if (s_cst) {
+            const int64_t now = esp_timer_get_time() / 1000;
+            if (two) {
+                if (!s_one_ok || !s_had) {
+                    s_one_x = x[n];
+                    s_one_y = y[n];
+                    s_one_ok = true;
+                }
+                x[n] = s_one_x;
+                y[n] = s_one_y;
+                s_settle = now + 300;
+            } else if (s_one_ok && now < s_settle && abs(x[n] - s_one_x) + abs(y[n] - s_one_y) > 6) {
+                x[n] = s_one_x;
+                y[n] = s_one_y;
+            } else {
+                s_one_x = x[n];
+                s_one_y = y[n];
+                s_one_ok = true;
+                s_settle = 0;
+            }
+            if (two && n + 1 < max) {
+                x[n + 1] = LCD_W - 1 - x[n];
+                y[n + 1] = LCD_H - 1 - y[n];
+                n++;
+            }
+        }
 #if CONFIG_TFN_TOUCH_DEBUG
         ESP_LOGI(TAG, "touch %d/%d raw=(%d,%d) screen=(%d,%d)", i + 1, points, tx, ty, x[n], y[n]);
 #endif
         n++;
     }
+    if (s_cst && n == 0) {
+        s_one_ok = false;  // (no finger: the next touch starts a new place)
+        s_settle = 0;
+    }
+    s_had = n > 0;
     return n;
 }
 
