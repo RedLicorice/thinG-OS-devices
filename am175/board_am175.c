@@ -11,6 +11,21 @@
 // Sound:  ES8311 (speaker) and ES7210 (two microphones) on I2S (audio.c); the amplifier on GPIO46 (high = on).
 // No SD card. BOOT key: GPIO0 (low = down; a short push = back, as PWR).
 //
+// THE M5STACK STOPWATCH (CONFIG_TFN_TARGET_STOPWATCH, boards/stopwatch) uses this file too: the same CO5300 panel
+// (466 x 466, the first visible column 6) and so the same pictures. Its own parts are in the "#if SW" blocks:
+// Screen: QSPI (CS 39, CLK 40, D0..D3 41 42 46 45); its power (L3B_EN) and its reset are pins of the M5IOE1.
+// Touch:  a CST820 at 0x15 (one point, the coordinates in half panel px) or a CST9217 at 0x5A (as the 1.75C), INT 13;
+//         the reset is a pin of the M5IOE1. board_init() finds the chip.
+// I2C:    one bus (SDA 47, SCL 48): M5PM1 0x6E (power), M5IOE1 0x4F (an IO expander), ES8311 0x18, BMI270 0x68,
+//         RX8130 0x32 (no driver), NFC 0x50. The M5PM1 and the M5IOE1 take 100 kHz.
+// Power:  the M5PM1: the battery and VIN voltages, the charger state (its GPIO2), the power key (a short push = PWR;
+//         this code turns off the reset of a single click; a double click turns the board off, as M5Stack made it),
+//         the power off (the command 0xA1).
+// Keys:   KEY A (yellow, GPIO2, low = down) = the BOOT key; KEY B (blue, GPIO1) and the power key = the PWR key.
+// Sound:  ES8311 (the speaker and the microphone) on I2S (audio.c); the amplifier AW8737A: the pin 10 of the M5IOE1
+//         and GPIO14.
+// Motor:  the vibration motor on the pin 9 of the M5IOE1 = its PWM 1 (board_haptic()).
+//
 // THE PICTURE: every app must look good on the panel from the start. The panel is a circle of 466 px:
 // - a round layout (app_t.round, the native frame of the Watcher: 412 x 412): scaled by 466 / 412 to the whole circle;
 // - the other apps (the CoreS3 frame, 240 x 320 or 320 x 240): all of the frame shows, scaled to 280 x 372 (it touches
@@ -24,7 +39,13 @@
 #include "tfn_util.h"
 #include "sdkconfig.h"
 
-#if CONFIG_TFN_TARGET_AMOLED175
+#if CONFIG_TFN_TARGET_AMOLED175 || CONFIG_TFN_TARGET_STOPWATCH
+
+#if CONFIG_TFN_TARGET_STOPWATCH
+#define SW 1
+#else
+#define SW 0
+#endif
 
 #include <math.h>
 #include <stdlib.h>
@@ -50,11 +71,45 @@
 #include "gfx.h"
 #include "settings.h"
 
+#if SW
+#include <stdio.h>
+#include "haptic.h"
+#endif
+
 _Static_assert(LCD_W == 240 && LCD_H == 320, "the AMOLED-1.75C uses the CoreS3 frame: LCD_W 240, LCD_H 320 in board.h");
 _Static_assert(BOARD_NATIVE_W == 412 && BOARD_NATIVE_H == 412, "the round frame of the AMOLED-1.75C is 412 x 412");
 
 static const char *TAG = "board";
 
+#if SW
+#define PIN_I2C_SDA GPIO_NUM_47
+#define PIN_I2C_SCL GPIO_NUM_48
+#define PIN_LCD_CS  GPIO_NUM_39
+#define PIN_LCD_CLK GPIO_NUM_40
+#define PIN_LCD_D0  GPIO_NUM_41
+#define PIN_LCD_D1  GPIO_NUM_42
+#define PIN_LCD_D2  GPIO_NUM_46
+#define PIN_LCD_D3  GPIO_NUM_45
+#define PIN_TP_INT  GPIO_NUM_13
+#define PIN_PA      GPIO_NUM_14
+#define PIN_KEY_A   GPIO_NUM_2
+#define PIN_KEY_B   GPIO_NUM_1
+#define TP_ADDR     0x5A  // the CST9217 (some boards)
+#define CST_ADDR    0x15  // the CST820 (the other boards)
+#define PM1_ADDR    0x6E
+#define IOE_ADDR    0x4F
+#define IOE_ADDR2   0x6F
+#define PM1_HZ      100000
+// the pins of the M5IOE1 (bit = pin - 1 of the 16-bit registers, low byte first)
+#define IOE_MUX     (1u << 0)  // the pins 3 / 5 of the socket: 0 = UART0 (GPIO43 / 44), 1 = USB
+#define IOE_AU_EN   (1u << 2)  // the power of the codec and of the microphone
+#define IOE_TP_RST  (1u << 3)
+#define IOE_LCD_RST (1u << 4)
+#define IOE_L3B_EN  (1u << 7)  // the power of the screen
+#define IOE_MOTOR   (1u << 8)  // the vibration motor (PWM 1)
+#define IOE_SPK     (1u << 9)  // the amplifier
+#define IOE_OUTS    (IOE_MUX | IOE_AU_EN | IOE_TP_RST | IOE_LCD_RST | IOE_L3B_EN | IOE_MOTOR | IOE_SPK)
+#else
 #define PIN_I2C_SDA GPIO_NUM_15
 #define PIN_I2C_SCL GPIO_NUM_14
 #define PIN_LCD_CS  GPIO_NUM_12
@@ -70,6 +125,7 @@ static const char *TAG = "board";
 #define PIN_BOOT    GPIO_NUM_0
 
 #define TP_ADDR 0x5A
+#endif
 
 #define PKEY_SHORT 0x08
 #define PKEY_ALL   0x0F
@@ -97,7 +153,12 @@ static const char *TAG = "board";
 #define KEY_POLL_MS  30
 
 static i2c_master_bus_handle_t s_bus;
+#if SW
+static i2c_master_dev_handle_t s_tp, s_pm1, s_ioe;
+static bool s_cst;  // the touch chip is the CST820 (tp_find)
+#else
 static i2c_master_dev_handle_t s_axp, s_tp;
+#endif
 static volatile uint32_t s_key_until;
 static uint32_t s_key_polled;
 static bool s_boot_down;
@@ -106,9 +167,23 @@ static esp_lcd_panel_io_handle_t s_io;
 static SemaphoreHandle_t s_dma_free;
 static uint16_t *s_dma_buf[2];
 static QueueHandle_t s_flush_q;
+// A job of the flush task: a frame, or a list of panel commands. The flush task is the ONE task that uses the screen
+// bus, and the interrupt of the bus is on its core (lcd_init). The bus lock of ESP-IDF (spi_bus_lock.c, bg_exit_core)
+// reads `acquiring_dev` two times in the interrupt; a task of the other core that released the bus between the two
+// reads made the pointer NULL: LoadProhibited at address 8. The round flush does about 1000 short commands a second.
+enum {
+    JOB_FRAME,
+    JOB_START,
+    JOB_BRIGHT,
+    JOB_SLEEP,
+    JOB_WAKE,
+    JOB_OFF
+};
 typedef struct {
     const uint16_t *fb;
     int orient;
+    uint8_t job;  // JOB_*
+    uint8_t arg;  // JOB_BRIGHT: the level
 } frame_t;
 static SemaphoreHandle_t s_flush_idle;
 static uint8_t s_bright = 0;  // the 51h value now
@@ -136,8 +211,12 @@ static void i2c_init(void)
             .flags.enable_internal_pullup = true,
     };
     ESP_ERROR_CHECK(i2c_new_master_bus(&bc, &s_bus));
+#if SW
+    s_pm1 = add_dev_hz(s_bus, PM1_ADDR, PM1_HZ);
+#else
     s_axp = add_dev(s_bus, AXP_ADDR);
     s_tp = add_dev(s_bus, TP_ADDR);
+#endif
 }
 
 board_ver_t board_version(void)
@@ -150,6 +229,200 @@ i2c_master_bus_handle_t board_i2c0(void)
     return s_bus;
 }
 
+#if SW
+// ---------------------------------------------------------------- M5PM1 and M5IOE1 (the M5Stack StopWatch)
+// The registers come from the M5Stack libraries M5PM1 and M5IOE1 (MIT) and the start list of M5GFX for the StopWatch.
+static uint8_t s_pm_wake, s_pm_src;  // the wake flags (0x05) and the power source (0x04) of the M5PM1 at the start
+static int s_pmu_rst;                // the reset reason of the ESP32 at the start
+static uint16_t s_ioe_out;           // the output bits of the M5IOE1 now
+static uint8_t s_ioe_addr;
+static SemaphoreHandle_t s_ioe_lock;
+
+static esp_err_t reg_write16(i2c_master_dev_handle_t dev, uint8_t reg, uint16_t v)
+{
+    uint8_t b[3] = {reg, (uint8_t)v, (uint8_t)(v >> 8)};  // (the low byte first)
+    return i2c_master_transmit(dev, b, sizeof b, I2C_TIMEOUT_MS);
+}
+static uint16_t reg_read16(i2c_master_dev_handle_t dev, uint8_t reg, esp_err_t *err)
+{
+    uint8_t b[2] = {0, 0};
+    const esp_err_t e = reg_read(dev, reg, b, 2);
+    if (err) {
+        *err = e;
+    }
+    return (uint16_t)(b[0] | b[1] << 8);
+}
+// set the bits of `on` and clear the bits of `off` in one register
+static void reg_bits(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t on, uint8_t off)
+{
+    uint8_t v = 0;
+    if (reg_read(dev, reg, &v, 1) == ESP_OK) {
+        reg_write(dev, reg, (uint8_t)((v & ~off) | on));
+    }
+}
+
+static void pm1_init(void)
+{
+    uint8_t id = 0, model = 0, fw = 0;
+    esp_err_t e = ESP_FAIL;
+    for (int i = 0; i < 20 && e != ESP_OK; i++) {
+        e = reg_read(s_pm1, 0x00, &id, 1);
+        if (e != ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "M5PM1: no answer at 0x%02X", PM1_ADDR);
+        return;
+    }
+    reg_read(s_pm1, 0x01, &model, 1);
+    reg_read(s_pm1, 0x03, &fw, 1);
+    reg_write(s_pm1, 0x09, 0x00);       // I2C: 100 kHz, no sleep (in its sleep the chip does not answer)
+    reg_write(s_pm1, 0x0A, 0x00);       // its watchdog off (it is on at the start: it resets the board)
+    reg_bits(s_pm1, 0x06, 0x07, 0x10);  // the 3.3 V LDO, the 5 V DCDC and the charger on; the LED off (pm1_key_task)
+    reg_bits(s_pm1, 0x07, 0x20, 0);     // the LDO stays on at the power off (the clock chip keeps the time)
+    reg_bits(s_pm1, 0x49, 0x01, 0);     // a single click of the power key does not reset the board (it is PWR)
+    reg_bits(s_pm1, 0x16, 0, 0xF0);     // GPIO2 (CHG_STAT) and GPIO3 (CHG_PROG): plain GPIO
+    reg_bits(s_pm1, 0x13, 0, 0x08);     // GPIO3 push-pull
+    reg_bits(s_pm1, 0x11, 0, 0x08);     // GPIO3 low = the charge current 425 mA
+    reg_bits(s_pm1, 0x10, 0x08, 0x04);  // GPIO3 an output, GPIO2 an input (low = it charges)
+    reg_bits(s_pm1, 0x14, 0, 0x30);     // GPIO2 with no pull
+    reg_read(s_pm1, 0x04, &s_pm_src, 1);
+    reg_read(s_pm1, 0x05, &s_pm_wake, 1);
+    reg_write(s_pm1, 0x05, 0);  // (the wake flags of the next start)
+    s_pmu_rst = (int)esp_reset_reason();
+    ESP_LOGI(TAG, "M5PM1: ID 0x%02X, model 0x%02X, firmware %d", id, model, fw);
+    board_pmu_log(0);
+}
+
+static void ioe_set(uint16_t bits, bool on)
+{
+    if (!s_ioe) {
+        return;
+    }
+    xSemaphoreTake(s_ioe_lock, portMAX_DELAY);
+    s_ioe_out = on ? (uint16_t)(s_ioe_out | bits) : (uint16_t)(s_ioe_out & ~bits);
+    reg_write16(s_ioe, 0x05, s_ioe_out);
+    xSemaphoreGive(s_ioe_lock);
+}
+
+// The M5IOE1 starts later than the M5PM1 (M5GFX waits up to 0.5 s). Its outputs keep their levels over a reset of
+// the ESP32: this sets each one again. The screen and the touch stay in reset for 10 ms.
+static void ioe_init(void)
+{
+    s_ioe_lock = xSemaphoreCreateMutex();
+    static const uint8_t ADDRS[2] = {IOE_ADDR, IOE_ADDR2};
+    for (int t = 0; t < 50 && !s_ioe; t++) {
+        for (int a = 0; a < 2 && !s_ioe; a++) {
+            if (i2c_master_probe(s_bus, ADDRS[a], 20) == ESP_OK) {
+                s_ioe = add_dev_hz(s_bus, ADDRS[a], PM1_HZ);
+                s_ioe_addr = ADDRS[a];
+            }
+        }
+        if (!s_ioe) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
+    if (!s_ioe) {
+        ESP_LOGE(TAG, "M5IOE1: no answer (no power for the screen)");
+        return;
+    }
+    uint8_t rev = 0;
+    esp_err_t e;
+    reg_read(s_ioe, 0x02, &rev, 1);
+    reg_write(s_ioe, 0x23, 0x00);                                                 // I2C: 100 kHz, no sleep
+    reg_write16(s_ioe, 0x13, reg_read16(s_ioe, 0x13, &e) & (uint16_t)~IOE_OUTS);  // push-pull
+    s_ioe_out = IOE_AU_EN | IOE_L3B_EN;  // the codec and the screen on; the resets on; UART on the socket; no motor
+    reg_write16(s_ioe, 0x05, s_ioe_out);
+    reg_write16(s_ioe, 0x03, reg_read16(s_ioe, 0x03, &e) | IOE_OUTS);  // the outputs
+    reg_write16(s_ioe, 0x25, 5000);                                    // the PWM: 5 kHz
+    reg_write16(s_ioe, 0x1B, 0);                                       // PWM 1 (the motor): 0, off
+    vTaskDelay(pdMS_TO_TICKS(10));
+    ioe_set(IOE_TP_RST | IOE_LCD_RST, true);
+    for (int i = 0; i < 10; i++) {  // (the M5Stack demo: L3B_EN must read high; it writes it again until it does)
+        const uint16_t in = reg_read16(s_ioe, 0x07, &e);
+        if (e == ESP_OK && (in & IOE_L3B_EN)) {
+            break;
+        }
+        ioe_set(IOE_L3B_EN, true);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    ESP_LOGI(TAG, "M5IOE1: at 0x%02X, version %d", s_ioe_addr, rev);
+}
+
+// The vibration motor: pct 0 = off, 1..100 = the strength (the duty 40..100 %: the M5Stack demo starts at 25 %, but
+// short pulses were not felt). haptic.c calls it from its task.
+void board_haptic(int pct)
+{
+    if (!s_ioe) {
+        return;
+    }
+    if (pct == -1 || pct == -2) {  // (the console "hap g 1|0": the pin of the motor as a plain output, no PWM)
+        xSemaphoreTake(s_ioe_lock, portMAX_DELAY);
+        reg_write16(s_ioe, 0x1B, 0);
+        xSemaphoreGive(s_ioe_lock);
+        ioe_set(IOE_MOTOR, pct == -1);
+        esp_err_t e1, e2, e3, e4;
+        const uint16_t mode = reg_read16(s_ioe, 0x03, &e1), out = reg_read16(s_ioe, 0x05, &e2),
+                       pwm = reg_read16(s_ioe, 0x1B, &e3), fq = reg_read16(s_ioe, 0x25, &e4);
+        ESP_LOGW(TAG, "motor pin %s: mode 0x%04X out 0x%04X pwm1 0x%04X freq %u (%d %d %d %d)",
+                 pct == -1 ? "HIGH" : "LOW", mode, out, pwm, fq, e1, e2, e3, e4);
+        return;
+    }
+    pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    const uint16_t duty = pct ? (uint16_t)(0x0FFF * (40 + pct * 60 / 100) / 100) : 0;  // (40..100 %)
+    xSemaphoreTake(s_ioe_lock, portMAX_DELAY);
+    const esp_err_t ew = reg_write16(s_ioe, 0x1B, (uint16_t)(duty | (pct ? 0x8000 : 0)));  // (bit 15 = on)
+    static uint32_t s_n;
+    if (ew != ESP_OK || s_n++ < 4) {  // (the first writes and each fault: the read-back)
+        esp_err_t e;
+        const uint16_t back = reg_read16(s_ioe, 0x1B, &e), mode = reg_read16(s_ioe, 0x03, &e);
+        ESP_LOGI(TAG, "motor %d %%: write %s, pwm1 0x%04X, mode 0x%04X", pct, esp_err_to_name(ew), back, mode);
+    }
+    xSemaphoreGive(s_ioe_lock);
+}
+
+static int pm1_mv(uint8_t reg)
+{
+    esp_err_t e;
+    const uint16_t v = reg_read16(s_pm1, reg, &e);
+    return e == ESP_OK ? (v & 0x0FFF) : -1;
+}
+
+// The power log (the console "pmu [N]"): the reset reason, the wake flags and the power source of the start, then
+// the voltages, the charger and the power key (once each second for N s).
+void board_pmu_log(int secs)
+{
+    static const char *const WAKE[] = {"timer", "vin", "power key", "reset key", "command", "gpio", "5vinout"};
+    char w[96] = "";
+    for (int i = 0; i < 7; i++) {
+        if (s_pm_wake & (1 << i)) {
+            strlcat(w, WAKE[i], sizeof w), strlcat(w, " ", sizeof w);
+        }
+    }
+    const int src = s_pm_src & 0x07;
+    ESP_LOGW(TAG, "pmu: the start: ESP32 reset %d; M5PM1 wake 0x%02X (%s), power source %d (%s)", s_pmu_rst, s_pm_wake,
+             w, s_pm_src,
+             src == 1   ? "USB"
+             : src == 2 ? "the battery"
+             : src == 0 ? "none"
+                        : "?");
+    for (int t = 0; t < secs; t++) {
+        uint8_t in = 0, key = 0, ps = 0;
+        reg_read(s_pm1, 0x12, &in, 1);
+        reg_read(s_pm1, 0x48, &key, 1);
+        reg_read(s_pm1, 0x04, &ps, 1);
+        ESP_LOGW(TAG, "pmu: bat %d mV, vin %d mV, 5vinout %d mV; source %d; CHG_STAT %s; key 0x%02X", pm1_mv(0x22),
+                 pm1_mv(0x24), pm1_mv(0x26), ps, (in & 0x04) ? "high" : "low (charge)", key);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
+void board_pmu_a3(bool on)
+{
+    (void)on;  // (the heat guard of the AMOLED-1.8 only)
+}
+#else
 // ---------------------------------------------------------------- AXP2101
 static uint8_t s_pmu_on, s_pmu_off;  // the sources of the last turn-on and turn-off (AXP2101 0x20, 0x21) at the start
 static int s_pmu_rst;                // the reset reason of the ESP32 at the start
@@ -198,6 +471,7 @@ void board_pmu_a3(bool on)
 {
     (void)on;  // (the heat guard of the AMOLED-1.8 only)
 }
+#endif  // SW
 
 // ---------------------------------------------------------------- the screen: commands
 
@@ -792,6 +1066,8 @@ static void lcd_send_frame(const uint16_t *fb, int orient)
     s_sum_ok = true;
 }
 
+static void lcd_job(int job, uint8_t arg);
+
 static void flush_task(void *arg)
 {
     frame_t f;
@@ -799,6 +1075,11 @@ static void flush_task(void *arg)
     int frames = 0;
     for (;;) {
         xQueueReceive(s_flush_q, &f, portMAX_DELAY);
+        if (f.job != JOB_FRAME) {
+            lcd_job(f.job, f.arg);
+            xSemaphoreGive(s_flush_idle);
+            continue;
+        }
         const int64_t t0 = esp_timer_get_time();
         if (f.orient & ORIENT_RHI) {
             lcd_send_native_hi(f.fb, f.orient & 0xFF);
@@ -835,8 +1116,18 @@ static void flush_task(void *arg)
 void board_lcd_flush(const uint16_t *fb, int orient)
 {
     xSemaphoreTake(s_flush_idle, portMAX_DELAY);
-    frame_t f = {fb, orient};
+    frame_t f = {.fb = fb, .orient = orient, .job = JOB_FRAME};
     xQueueSend(s_flush_q, &f, portMAX_DELAY);
+}
+
+// A list of panel commands on the flush task, between two frames. The call comes back when the list is done.
+static void lcd_job_run(int job, uint8_t arg)
+{
+    xSemaphoreTake(s_flush_idle, portMAX_DELAY);
+    frame_t f = {.job = (uint8_t)job, .arg = arg};
+    xQueueSend(s_flush_q, &f, portMAX_DELAY);
+    xSemaphoreTake(s_flush_idle, portMAX_DELAY);  // (the flush task gives it after the list)
+    xSemaphoreGive(s_flush_idle);
 }
 
 // black on the whole panel (the start)
@@ -851,12 +1142,16 @@ static void lcd_clear(void)
 
 static void lcd_init(void)
 {
+#if SW
+    vTaskDelay(pdMS_TO_TICKS(120));  // (ioe_init() did the reset)
+#else
     gpio_config_t rst = {.pin_bit_mask = 1ULL << PIN_LCD_RST, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&rst);
     gpio_set_level(PIN_LCD_RST, 0);
     vTaskDelay(pdMS_TO_TICKS(20));
     gpio_set_level(PIN_LCD_RST, 1);
     vTaskDelay(pdMS_TO_TICKS(120));
+#endif
 
     spi_bus_config_t bus = {
             .sclk_io_num = PIN_LCD_CLK,
@@ -869,6 +1164,7 @@ static void lcd_init(void)
             .data6_io_num = -1,
             .data7_io_num = -1,
             .max_transfer_sz = CHUNK_BYTES,
+            .isr_cpu_id = ESP_INTR_CPU_AFFINITY_1,  // (the core of the flush task: see frame_t)
     };
     ESP_ERROR_CHECK(spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO));
     esp_lcd_panel_io_spi_config_t io = {
@@ -900,27 +1196,16 @@ static void lcd_init(void)
     zoom_table(s_fy, s_fwy, PIC_H, LCD_H);
     fade_init();
 
-    // the start list of the Waveshare BSP (CO5300), RGB565; the brightness stays 0 until the first frame
-    lcd_cmd(0xFE, (uint8_t[]){0x20}, 1);
-    lcd_cmd(0x19, (uint8_t[]){0x10}, 1);
-    lcd_cmd(0x1C, (uint8_t[]){0xA0}, 1);
-    lcd_cmd(0xFE, (uint8_t[]){0x00}, 1);
-    lcd_cmd(0xC4, (uint8_t[]){0x80}, 1);
-    lcd_cmd(0x3A, (uint8_t[]){0x55}, 1);  // RGB565
-    lcd_cmd(0x35, (uint8_t[]){0x00}, 1);  // tear effect on
-    lcd_cmd(0x53, (uint8_t[]){0x20}, 1);  // brightness control on
-    lcd_cmd(0x51, (uint8_t[]){0x00}, 1);  // dark until the first frame
-    lcd_cmd(0x63, (uint8_t[]){0xFF}, 1);
-    lcd_cmd(0x11, NULL, 0);  // sleep out
-    vTaskDelay(pdMS_TO_TICKS(120));
-    lcd_clear();
-    lcd_cmd(0x29, NULL, 0);  // display on
-    vTaskDelay(pdMS_TO_TICKS(10));
-
     s_flush_q = xQueueCreate(1, sizeof(frame_t));
     s_flush_idle = xSemaphoreCreateBinary();
     xSemaphoreGive(s_flush_idle);
-    xTaskCreatePinnedToCore(flush_task, "lcd", 3072, NULL, 7, NULL, 1);
+    // The flush uses most of core 1 (the band copy). The I2C readers of core 1 (the touch 5, the power key 5) hold the
+    // bus lock until they run again after their read: above them (7), the flush stopped them for up to 100 ms (late,
+    // uneven touch points; a frame that waited for the bus). Priority 4: below them, equal to the IMU (turns of 1 ms),
+    // and above the core-1 workers of the apps (2-3: at 3, CUBBY took half of core 1 from the flush: 13 fps, 0.7 s
+    // stops).
+    xTaskCreatePinnedToCore(flush_task, "lcd", 4096, NULL, 4, NULL, 1);
+    lcd_job_run(JOB_START, 0);  // (the start list of the panel, on the flush task as each use of the screen bus)
 }
 
 // The brightness (51h). The command goes between two frames.
@@ -929,22 +1214,23 @@ void board_backlight(uint8_t level)
     if (!s_flush_idle) {
         return;
     }
-    xSemaphoreTake(s_flush_idle, portMAX_DELAY);
-    s_bright = level;
-    if (!s_scr_sleep) {
-        lcd_cmd(0x51, &s_bright, 1);
-    }
-    xSemaphoreGive(s_flush_idle);
+    lcd_job_run(JOB_BRIGHT, level);
 }
 
 // ---------------------------------------------------------------- speaker
 
+// the amplifier on / off (the StopWatch: GPIO14 and the pin 10 of the M5IOE1)
+#if SW
+#define AMP(on) (gpio_set_level(PIN_PA, (on)), ioe_set(IOE_SPK, (on)))
+#else
+#define AMP(on) gpio_set_level(PIN_PA, (on))
+#endif
 static bool s_spk_hold;  // board_speaker_hold(): the amplifier stays on in the screen sleep
 void board_speaker(bool on)
 {
     s_spk_on = on;
     if (!s_scr_sleep || s_spk_hold) {
-        gpio_set_level(PIN_PA, on);
+        AMP(on);
     }
 }
 
@@ -952,7 +1238,50 @@ void board_speaker_hold(bool hold)
 {
     s_spk_hold = hold;
     if (s_scr_sleep) {
-        gpio_set_level(PIN_PA, hold && s_spk_on);
+        AMP(hold && s_spk_on);
+    }
+}
+
+// the lists of panel commands (the flush task runs them: lcd_job_run)
+static void lcd_job(int job, uint8_t arg)
+{
+    if (job == JOB_START) {
+        // the start list of the Waveshare BSP (CO5300), RGB565; the brightness stays 0 until the first frame
+        lcd_cmd(0xFE, (uint8_t[]){0x20}, 1);
+        lcd_cmd(0x19, (uint8_t[]){0x10}, 1);
+        lcd_cmd(0x1C, (uint8_t[]){0xA0}, 1);
+        lcd_cmd(0xFE, (uint8_t[]){0x00}, 1);
+        lcd_cmd(0xC4, (uint8_t[]){0x80}, 1);
+        lcd_cmd(0x3A, (uint8_t[]){0x55}, 1);  // RGB565
+        lcd_cmd(0x35, (uint8_t[]){0x00}, 1);  // tear effect on
+        lcd_cmd(0x53, (uint8_t[]){0x20}, 1);  // brightness control on
+        lcd_cmd(0x51, (uint8_t[]){0x00}, 1);  // dark until the first frame
+        lcd_cmd(0x63, (uint8_t[]){0xFF}, 1);
+        lcd_cmd(0x11, NULL, 0);  // sleep out
+        vTaskDelay(pdMS_TO_TICKS(120));
+        lcd_clear();
+        lcd_cmd(0x29, NULL, 0);  // display on
+        vTaskDelay(pdMS_TO_TICKS(10));
+    } else if (job == JOB_BRIGHT) {
+        s_bright = arg;
+        if (!s_scr_sleep) {
+            lcd_cmd(0x51, &s_bright, 1);
+        }
+    } else if (job == JOB_SLEEP) {
+        lcd_cmd(0x28, NULL, 0);  // display off (the touch is another chip)
+        lcd_cmd(0x10, NULL, 0);  // sleep in
+        AMP(s_spk_hold && s_spk_on);
+        s_scr_sleep = true;
+    } else if (job == JOB_WAKE) {
+        lcd_cmd(0x11, NULL, 0);
+        vTaskDelay(pdMS_TO_TICKS(120));
+        lcd_cmd(0x29, NULL, 0);
+        lcd_cmd(0x51, &s_bright, 1);
+        AMP(s_spk_on);
+        s_scr_sleep = false;
+    } else if (job == JOB_OFF) {
+        lcd_cmd(0x28, NULL, 0);
+        lcd_cmd(0x10, NULL, 0);
     }
 }
 
@@ -961,24 +1290,97 @@ void board_screen_sleep(bool sleep)
     if (sleep == s_scr_sleep) {
         return;
     }
-    xSemaphoreTake(s_flush_idle, portMAX_DELAY);
-    if (sleep) {
-        lcd_cmd(0x28, NULL, 0);  // display off (the touch is another chip)
-        lcd_cmd(0x10, NULL, 0);  // sleep in
-        gpio_set_level(PIN_PA, s_spk_hold && s_spk_on);
-    } else {
-        lcd_cmd(0x11, NULL, 0);
-        vTaskDelay(pdMS_TO_TICKS(120));
-        lcd_cmd(0x29, NULL, 0);
-        lcd_cmd(0x51, &s_bright, 1);
-        gpio_set_level(PIN_PA, s_spk_on);
-    }
-    s_scr_sleep = sleep;
-    xSemaphoreGive(s_flush_idle);
+    lcd_job_run(sleep ? JOB_SLEEP : JOB_WAKE, 0);
 }
 
 // ---------------------------------------------------------------- keys
 
+#if SW
+// KEY A (yellow) = BOOT: down while it is down. KEY B (blue) = PWR: down while it is down. The power key of the M5PM1 =
+// PWR: its state (0x48 bit 0) each KEY_POLL_MS; a push that came and went between two reads (bit 7, the chip clears
+// it at the read) gives a KEY_LATCH_MS pulse. A new push of a key gives a short tick of the motor.
+static bool s_a_down, s_b_down;
+static volatile bool s_keys_app;  // an app with APP_KEY_TWO is open: KEY B is its key (no PWR), no tick of the keys
+void board_keys_for_app(bool on)
+{
+    s_keys_app = on;
+}
+
+bool board_key_b_down(void)
+{
+    return gpio_get_level(PIN_KEY_B) == 0;
+}
+int board_app_keys(void)
+{
+    return 2;
+}
+
+bool board_boot_key_down(void)
+{
+    const bool a = gpio_get_level(PIN_KEY_A) == 0;
+    if (a && !s_a_down && !s_keys_app) {
+        haptic_play(HAPTIC_KEY);
+    }
+    s_a_down = a;
+    return a;
+}
+
+// The M5PM1 is slow on the bus (a read of one register takes ms): the frame must not wait for it. A task of its own
+// reads the key each KEY_POLL_MS; the frame reads only its result.
+static volatile bool s_pm_down;
+
+// The green LED (LED_EN of the M5PM1, 0x06 bit 4) is on only while the battery charges: CHG_STAT low (GPIO2, 0x12
+// bit 2) and a power source that is not the battery (0x04 is not 2; the StopWatch shows 5 with the USB, not the 1 of
+// the M5PM1 library). At other times it is off, to save the battery. A read each 2 s.
+static void pm1_led_check(void)
+{
+    static uint32_t s_at;
+    static int s_led = -1;
+    const uint32_t now = tfn_now_ms32();
+    if (s_at && now - s_at < 2000) {
+        return;
+    }
+    s_at = now | 1;
+    uint8_t in = 0xFF, src = 0;
+    if (reg_read(s_pm1, 0x04, &src, 1) != ESP_OK || reg_read(s_pm1, 0x12, &in, 1) != ESP_OK) {
+        return;
+    }
+    const int on = (src & 0x07) != 2 && !(in & 0x04);
+    if (on != s_led) {
+        reg_bits(s_pm1, 0x06, on ? 0x10 : 0, on ? 0 : 0x10);
+        s_led = on;
+    }
+}
+
+static void pm1_key_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        pm1_led_check();
+        uint8_t st = 0;
+        if (reg_read(s_pm1, 0x48, &st, 1) == ESP_OK) {
+            s_pm_down = st & 0x01;  // (the power key is down now)
+            if ((st & 0x80) && !s_pm_down) {
+                s_key_until = tfn_now_ms32() + KEY_LATCH_MS;  // (a push that came and went between two reads)
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(KEY_POLL_MS));
+    }
+}
+
+bool board_pwr_key_down(void)
+{
+    const uint32_t now = tfn_now_ms32();
+    // (an app with APP_KEY_TWO: KEY B is its key; the power key stays PWR = BACK)
+    const bool kb = !s_keys_app && gpio_get_level(PIN_KEY_B) == 0;
+    const bool d = kb || s_pm_down || (int32_t)(s_key_until - now) > 0;
+    if (d && !s_b_down) {
+        haptic_play(HAPTIC_KEY);
+    }
+    s_b_down = d;
+    return d;
+}
+#else
 // A short push of PWR (AXP2101) or of BOOT (GPIO0) gives a KEY_LATCH_MS pulse (back). A push of 4 s on PWR stops the
 // power (the AXP2101 does it).
 bool board_boot_key_down(void)
@@ -1006,6 +1408,7 @@ bool board_pwr_key_down(void)
     s_boot_down = boot;
     return (int32_t)(s_key_until - now) > 0;
 }
+#endif  // SW
 
 // ---------------------------------------------------------------- touch
 
@@ -1026,6 +1429,56 @@ void board_tp_diag(int secs)
     ESP_LOGI(TAG, "tpdiag: %d s", secs);
 }
 
+#if SW
+static void tp_reset(void)
+{
+    ioe_set(IOE_TP_RST, false);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    ioe_set(IOE_TP_RST, true);
+    vTaskDelay(pdMS_TO_TICKS(60));
+}
+
+// THE TOUCH CHIP of the StopWatch: a CST9217 at 0x5A (as the 1.75C) or a CST820 at 0x15 (M5GFX: a CST9217 can need
+// 50 ms after its reset before it answers)
+static void tp_find(void)
+{
+    for (int i = 0; i < 10 && !s_tp; i++) {
+        if (i2c_master_probe(s_bus, TP_ADDR, 20) == ESP_OK) {
+            s_tp = add_dev(s_bus, TP_ADDR);
+        } else if (i2c_master_probe(s_bus, CST_ADDR, 20) == ESP_OK) {
+            s_tp = add_dev_hz(s_bus, CST_ADDR, PM1_HZ);  // (100 kHz, as the M5Stack demo)
+            s_cst = true;
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
+    if (!s_tp) {
+        ESP_LOGE(TAG, "touch: no chip at 0x%02X or 0x%02X", TP_ADDR, CST_ADDR);
+        s_tp = add_dev(s_bus, TP_ADDR);
+        return;
+    }
+    uint8_t id = 0;
+    if (s_cst) {
+        reg_read(s_tp, 0xA7, &id, 1);
+    }
+    ESP_LOGI(TAG, "touch: %s at 0x%02X%s", s_cst ? "CST820" : "CST9217", s_cst ? CST_ADDR : TP_ADDR,
+             s_cst ? (id ? ", chip ID read" : ", no chip ID") : "");
+}
+
+// the I2C bus at the start (the log: which chips answer)
+static void i2c_scan_log(void)
+{
+    char t[160] = "";
+    for (int a = 0x08; a < 0x78; a++) {
+        if (i2c_master_probe(s_bus, a, 10) == ESP_OK) {
+            char w[8];
+            snprintf(w, sizeof w, " %02X", a);
+            strlcat(t, w, sizeof t);
+        }
+    }
+    ESP_LOGI(TAG, "I2C bus:%s", t);
+}
+#else
 static void tp_reset(void)
 {
     gpio_set_level(PIN_TP_RST, 0);
@@ -1033,6 +1486,7 @@ static void tp_reset(void)
     gpio_set_level(PIN_TP_RST, 1);
     vTaskDelay(pdMS_TO_TICKS(60));
 }
+#endif
 
 // a panel point (glass px) to the logical point of the frame now; false = outside the picture by much (no touch)
 // held: the finger was on the picture in the last read: then it follows the finger anywhere on the glass (clamped to
@@ -1090,8 +1544,107 @@ static bool panel_to_logical(int tx, int ty, int *lx, int *ly, bool held)
 }
 
 static int s_prev_n;  // the points of the last good read (a held finger: panel_to_logical)
+#if SW
+static int s_one_x, s_one_y;  // the place of the first finger (panel px); s_one_ok = a finger is on it now
+static bool s_one_ok;
+static int64_t s_settle;  // (ms: the first point stays at s_one_* until then)
+// The CST820 report (as the CST816 of the AMOLED-1.8): from 0x02 the count, then XH XL YH YL (XH bits 7..6 = the
+// event: 1 = up); one point, in panel px (the M5Stack demo). CST_MIRROR_X / Y: the turn of the chip.
+#define CST_SCALE    1
+#define CST_MIRROR_X 0
+#define CST_MIRROR_Y 0
+static int cst820_points(int *x, int *y, int max)
+{
+    // (from 0x00, 7 bytes, as the M5Stack demo: with a read from 0x02 the point stayed at the first place of a swipe)
+    uint8_t all[7];
+    const esp_err_t err = reg_read(s_tp, 0x00, all, sizeof all);
+    const uint8_t *buf = all + 2;
+    static uint32_t s_errors;
+    if (err != ESP_OK) {
+        if ((s_errors++ % 500) == 0) {
+            ESP_LOGW(TAG, "touch read failed: %s (%lu times)", esp_err_to_name(err), (unsigned long)s_errors);
+        }
+        if ((s_errors % 50) == 0) {
+            tp_reset();
+        }
+        return 0;
+    }
+    if (s_tpd.until) {
+        // (tpdiag: each new report, raw: the 0x00..0x0F registers of the chip; the same bytes again are not logged)
+        static uint8_t s_last[7];
+        if (memcmp(all, s_last, sizeof all)) {
+            memcpy(s_last, all, sizeof all);
+            ESP_LOGI(TAG, "tpraw: %02X %02X | %02X %02X %02X %02X %02X", all[0], all[1], all[2], all[3], all[4], all[5],
+                     all[6]);
+        }
+        if (esp_timer_get_time() / 1000 > s_tpd.until) {
+            s_tpd.until = 0;
+            ESP_LOGI(TAG, "tpdiag: end");
+        }
+    }
+    int n = 0;
+    const int points = buf[0] & 0x0F;
+    if (points >= 1 && points <= 2 && (buf[1] >> 6) != 1 && max > 0) {
+        int tx = (((buf[1] & 0x0F) << 8) | buf[2]) * CST_SCALE, ty = (((buf[3] & 0x0F) << 8) | buf[4]) * CST_SCALE;
+        tx = CST_MIRROR_X ? PANEL - 1 - tx : tx;
+        ty = CST_MIRROR_Y ? PANEL - 1 - ty : ty;
+        // THE SECOND FINGER (measured): the count goes to 2, but the chip gives only one point, and that
+        // point slides toward the second finger (about 15 px in a tap), then back in about 0.3 s. So while the count
+        // is 2, the first point stays at its last place of one finger, and the second point is its mirror through
+        // the centre (two thumbs are on the two sides); after it, the first point stays until the chip comes back.
+        const int64_t now = esp_timer_get_time() / 1000;
+        if (points == 2) {
+            if (!s_one_ok || s_prev_n == 0) {
+                s_one_x = tx;
+                s_one_y = ty;
+                s_one_ok = true;
+            }
+            tx = s_one_x;
+            ty = s_one_y;
+            s_settle = now + 300;
+        } else if (s_one_ok && now < s_settle && abs(tx - s_one_x) + abs(ty - s_one_y) > 6) {
+            tx = s_one_x;
+            ty = s_one_y;
+        } else {
+            s_one_x = tx;
+            s_one_y = ty;
+            s_one_ok = true;
+            s_settle = 0;
+        }
+        const bool in = panel_to_logical(tx, ty, &x[0], &y[0], s_prev_n > 0);
+        if (in && points == 2 && max > 1 && panel_to_logical(PANEL - 1 - tx, PANEL - 1 - ty, &x[1], &y[1], true)) {
+            n = 1;  // (+ 1 below)
+        }
+        if (s_tpd.until) {
+            ESP_LOGI(TAG, "tppt: raw %02X %02X %02X %02X %02X panel (%d, %d) -> logical (%d, %d)%s, frame 0x%X", buf[0],
+                     buf[1], buf[2], buf[3], buf[4], tx, ty, in ? x[0] : -1, in ? y[0] : -1, in ? "" : " (outside)",
+                     s_shown);
+        }
+        n = in ? n + 1 : 0;
+    } else {
+        s_one_ok = false;  // (no finger: the next touch starts a new place)
+        s_settle = 0;
+    }
+    s_prev_n = n;
+    return n;
+}
+#endif
+int board_touch_max(void)
+{
+#if SW
+    if (s_cst) {
+        return 1;  // (the CST820 reports one point)
+    }
+#endif
+    return 2;
+}
 int board_touch_points(int *x, int *y, int max)
 {
+#if SW
+    if (s_cst) {
+        return cst820_points(x, y, max);
+    }
+#endif
     uint8_t reg[2] = {0xD0, 0x00}, buf[15];
     esp_err_t err = i2c_master_transmit(s_tp, reg, 2, I2C_TIMEOUT_MS);
     if (err == ESP_OK) {
@@ -1186,6 +1739,66 @@ void board_touch_int_ack(void)
 
 // ---------------------------------------------------------------- battery, power
 
+#if SW
+// the battery: the voltage of the M5PM1 (3.3 V = 0 %, 4.2 V = 100 %, as the M5Stack demo), the charger: VIN over 4 V
+// and CHG_STAT low; a read at most every 2 s
+static int s_bat_mv, s_ext = -1;
+static bool s_bat_chg;
+static void bat_read(void)
+{
+    static uint32_t s_at;
+    const uint32_t now = tfn_now_ms32();
+    if (s_at && now - s_at < 2000) {
+        return;
+    }
+    s_at = now | 1;
+    uint8_t in = 0xFF, src = 0xFF;
+    s_bat_mv = pm1_mv(0x22);
+    reg_read(s_pm1, 0x12, &in, 1);
+    // the power source (0x04, the M5PM1 library: 0 = none, 1 = USB, 2 = the battery); the VIN register does not show
+    // the USB-C of the StopWatch (744 mV with the USB on)
+    s_ext = reg_read(s_pm1, 0x04, &src, 1) == ESP_OK ? (src & 0x07) == 1 : -1;
+    s_bat_chg = s_ext == 1 && !(in & 0x04);
+}
+
+int board_battery(bool *charging, int *mv)
+{
+    bat_read();
+    if (charging) {
+        *charging = s_bat_chg;
+    }
+    if (mv) {
+        *mv = s_bat_mv;
+    }
+    if (s_bat_mv < 2500) {
+        return -1;  // (no battery, or no answer)
+    }
+    const int pc = (s_bat_mv - 3300) * 100 / 900;
+    return pc < 0 ? 0 : pc > 100 ? 100 : pc;
+}
+
+int board_ext_power(void)
+{
+    bat_read();
+    return s_ext;
+}
+
+void board_power_off(void)
+{
+    ESP_LOGI(TAG, "power off");
+    board_haptic(0);
+    lcd_job_run(JOB_OFF, 0);
+    xSemaphoreTake(s_flush_idle, portMAX_DELAY);  // (no frame after this)
+    AMP(0);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    reg_write(s_pm1, 0x0C, 0xA1);  // the M5PM1: SHUTDOWN (the key 0xA, the command 1)
+    vTaskDelay(pdMS_TO_TICKS(500));
+    // still here (USB power): sleep until KEY A is pushed
+    ESP_LOGW(TAG, "M5PM1 power off failed: deep sleep, KEY A wakes the board");
+    esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_KEY_A, ESP_EXT1_WAKEUP_ANY_LOW);
+    esp_deep_sleep_start();
+}
+#else
 int board_battery(bool *charging, int *mv)
 {
     return axp2101_battery(s_axp, charging, mv);
@@ -1199,10 +1812,9 @@ int board_ext_power(void)
 void board_power_off(void)
 {
     ESP_LOGI(TAG, "power off");
-    xSemaphoreTake(s_flush_idle, portMAX_DELAY);
-    lcd_cmd(0x28, NULL, 0);
-    lcd_cmd(0x10, NULL, 0);
-    gpio_set_level(PIN_PA, 0);
+    lcd_job_run(JOB_OFF, 0);
+    xSemaphoreTake(s_flush_idle, portMAX_DELAY);  // (no frame after this)
+    AMP(0);
     vTaskDelay(pdMS_TO_TICKS(20));
     uint8_t v;
     if (reg_read(s_axp, AXP_PMU_CFG, &v, 1) != ESP_OK) {
@@ -1215,6 +1827,7 @@ void board_power_off(void)
     esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_BOOT, ESP_EXT1_WAKEUP_ANY_LOW);
     esp_deep_sleep_start();
 }
+#endif  // SW
 
 // ---------------------------------------------------------------- no SD card on this board
 
@@ -1243,11 +1856,39 @@ bool board_sd_format(void)
 
 // ---------------------------------------------------------------- init
 
+#if SW
+void board_init(void)
+{
+    gpio_config_t out = {.pin_bit_mask = 1ULL << PIN_PA, .mode = GPIO_MODE_OUTPUT};
+    gpio_config(&out);
+    gpio_set_level(PIN_PA, 0);
+    gpio_config_t in = {.pin_bit_mask = (1ULL << PIN_KEY_A) | (1ULL << PIN_KEY_B) | (1ULL << PIN_TP_INT),
+                        .mode = GPIO_MODE_INPUT,
+                        .pull_up_en = GPIO_PULLUP_ENABLE};
+    gpio_config(&in);
+    i2c_init();
+    pm1_init();
+    ioe_init();  // (the power of the screen, the resets)
+    vTaskDelay(pdMS_TO_TICKS(50));
+    tp_find();
+    i2c_scan_log();
+    if (s_pm1) {
+        // (core 1, above the flush: the task holds the bus lock until it runs again after its read)
+        xTaskCreatePinnedToCore(pm1_key_task, "pm1key", 2560, NULL, 5, NULL, 1);
+    }
+    AMP(1);
+    lcd_init();
+    ESP_LOGI(TAG,
+             "M5Stack StopWatch: screen 466 x 466 round (the round frame 412 x 412, the CoreS3 frame at 280 x 372 + "
+             "the ambient border), %d MHz",
+             CONFIG_TFN_LCD_PCLK_MHZ);
+}
+#else
 void board_init(void)
 {
     gpio_config_t out = {.pin_bit_mask = (1ULL << PIN_PA) | (1ULL << PIN_TP_RST), .mode = GPIO_MODE_OUTPUT};
     gpio_config(&out);
-    gpio_set_level(PIN_PA, 1);
+    AMP(1);
     gpio_config_t in = {.pin_bit_mask = (1ULL << PIN_BOOT) | (1ULL << PIN_TP_INT),
                         .mode = GPIO_MODE_INPUT,
                         .pull_up_en = GPIO_PULLUP_ENABLE};
@@ -1261,5 +1902,6 @@ void board_init(void)
              "ambient border), %d MHz",
              CONFIG_TFN_LCD_PCLK_MHZ);
 }
+#endif  // SW
 
-#endif  // CONFIG_TFN_TARGET_AMOLED175
+#endif  // CONFIG_TFN_TARGET_AMOLED175 || CONFIG_TFN_TARGET_STOPWATCH

@@ -687,6 +687,10 @@ bool board_boot_key_down(void)
 {
     return gpio_get_level(PIN_BOOT_KEY) == 0;
 }
+int board_app_keys(void)
+{
+    return 1;  // (the BOOT key)
+}
 
 // ---------------------------------------------------------------- battery
 // The battery voltage comes to GPIO4 (ADC1 channel 3) through a 1:3 divider (Waveshare demo

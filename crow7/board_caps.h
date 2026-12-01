@@ -123,3 +123,5 @@
 // the wiring data of the radio and bus apps (libs/rfpulse/rfp_board.c: the pads, the sockets, the I2C buses);
 // the path from libs/rfpulse/
 #define BOARD_RFP_WIRING "../../boards/crow7/rfp_wiring.inc"
+// the vibration motor (tfn/haptic.h, board_haptic()): 0 = none
+#define BOARD_HAPTIC 0
