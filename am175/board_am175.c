@@ -59,6 +59,9 @@
 #include "driver/spi_master.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_io_spi.h"
+#if CONFIG_TFN_FREE_ROTATE
+#include "esp_lcd_panel_io_interface.h"  // (esp_lcd_panel_io_t: the stream of the free turn)
+#endif
 #include "esp_heap_caps.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
@@ -620,6 +623,9 @@ static void mix_row(uint16_t *o, const uint32_t *a, const uint32_t *b, uint32_t 
 
 // the window of each chunk of rows: the columns of its widest row of the circle (an even start, an even width)
 static int16_t s_cx0[CHUNKS] EXT_RAM_BSS_ATTR, s_cx1[CHUNKS] EXT_RAM_BSS_ATTR;
+#if CONFIG_TFN_FREE_ROTATE
+static int16_t s_rx0[PANEL] EXT_RAM_BSS_ATTR, s_rx1[PANEL] EXT_RAM_BSS_ATTR;  // the same for each row (the free turn)
+#endif
 
 static void chord_init(void)
 {
@@ -635,6 +641,10 @@ static void chord_init(void)
             if (x1 > hi) {
                 hi = x1;
             }
+#if CONFIG_TFN_FREE_ROTATE
+            s_rx0[y] = (int16_t)(x0 < 0 ? 0 : x0);
+            s_rx1[y] = (int16_t)(x1 > PANEL - 1 ? PANEL - 1 : x1);
+#endif
         }
         lo = lo < 0 ? 0 : lo & ~1;
         hi = hi > PANEL - 1 ? PANEL - 1 : hi | 1;
@@ -1204,46 +1214,135 @@ static inline void rot_src(int x, int y, float c, float s, float *qx, float *qy)
     *qy = PANEL / 2.0f - s * dx + c * dy;
 }
 
-// the round frame 466 (1:1)
-static void rot_chunk_hi(uint16_t *dst, const uint16_t *fb, int x0, int x1, int y0, int y1, float c, float s)
+// THE FAST TURN. Each source coordinate is a linear function of the panel pixel: a(x, y) = k + ax * dx + ay * dy
+// (dx, dy: the pixel centre from the panel centre). Along a row it is a sum (fixed point, RF bits of fraction): one
+// add for each pixel. For each row, the part where the point is inside the source frame is found first (exact, on
+// the same sums), so the inner loop has no clamp and no test.
+#define RF 21  // the bits of fraction (the coordinates are under 1024 in size)
+// A point exactly on a pixel edge (a turn of 90 or 180 degrees, the scale of 6 / 7) goes to the pixel after the edge,
+// as in the float reference: the sums start a little (2^-16 pixel, more than their error) after the exact value.
+#define RUN_BIAS (1LL << 16)
+typedef struct {
+    int64_t k, ax, ay;  // 2^32 = 1 pixel; ax, ay: for a step of a half pixel
+} rot_lin_t;
+
+static rot_lin_t rot_lin(double k, double cx, double cy)
 {
-    for (int y = y0; y <= y1; y++) {
-        for (int x = x0; x <= x1; x++) {
-            float qx, qy;
-            rot_src(x, y, c, s, &qx, &qy);
-            const int px = clampi((int)floorf(qx), 0, PANEL - 1), py = clampi((int)floorf(qy), 0, PANEL - 1);
-            *dst++ = fb[s_row_of[py] + s_col_of[px]];
-        }
+    const double one = 4294967296.0;
+    return (rot_lin_t){.k = llround(k * one), .ax = llround(cx * one / 2), .ay = llround(cy * one / 2)};
+}
+// the value at the centre of the pixel (x, y), RF bits of fraction
+static inline int32_t lin_at(const rot_lin_t *l, int x, int y)
+{
+    const int64_t v = l->k + l->ax * (2 * x + 1 - PANEL) + l->ay * (2 * y + 1 - PANEL);
+    return (int32_t)((v + RUN_BIAS) >> (32 - RF));
+}
+// the change for one pixel to the right
+static inline int32_t lin_dx(const rot_lin_t *l)
+{
+    return (int32_t)((2 * l->ax + (1LL << (31 - RF))) >> (32 - RF));
+}
+
+static inline int64_t floordiv(int64_t a, int64_t b)  // b > 0
+{
+    const int64_t q = a / b;
+    return q * b > a ? q - 1 : q;
+}
+// the pixels i of 0..n-1 with lo <= f + i * d < hi: [*a, *b) (it narrows the range that is in *a, *b)
+static void span(int32_t f, int32_t d, int32_t lo, int32_t hi, int n, int *a, int *b)
+{
+    int64_t i0, i1;
+    if (d == 0) {
+        i0 = f >= lo && f < hi ? 0 : n;
+        i1 = n;
+    } else if (d > 0) {
+        i0 = -floordiv(-(int64_t)(lo - f), d);  // (ceil)
+        i1 = -floordiv(-(int64_t)(hi - f), d);
+    } else {
+        i0 = floordiv((int64_t)f - hi, -(int64_t)d) + 1;
+        i1 = floordiv((int64_t)f - lo, -(int64_t)d) + 1;
+    }
+    if (i0 > *a) {
+        *a = (int)(i0 < n ? i0 : n);
+    }
+    if (i1 < *b) {
+        *b = (int)(i1 > 0 ? i1 : 0);
+    }
+    if (*b < *a) {
+        *b = *a;
     }
 }
 
-// the round frame 412, scaled to the circle (nearest neighbour: the path with no turn mixes 2 x 2 pixels)
-static void rot_chunk_native(uint16_t *dst, const uint16_t *fb, int x0, int x1, int y0, int y1, float c, float s)
+// the source frame and the maps of the frame now (rot_flush)
+typedef struct {
+    const uint16_t *fb;  // + s_base
+    int sx, sy, w, h;
+    rot_lin_t u, v;            // the frame pixel (hi: the panel point; native: scaled; frame: the picture point)
+    rot_lin_t qx, qy;          // the panel point with no turn (the frame: the line and the border)
+    int32_t du, dv, dqx, dqy;  // the steps of u, v, qx, qy for one pixel to the right
+    bool frame;                // the CoreS3 frame + border (else the round frame)
+} rot_job_t;
+
+// The sums lose up to 2^-(RF+1) pixel in each step: each run of RUN_SEG pixels starts again from the exact value.
+#define RUN_SEG 64
+// n pixels from the panel pixel (x, y): all of them inside the source frame
+static void rot_run(const rot_job_t *j, uint16_t *o, int n, int x, int y, int32_t du, int32_t dv)
 {
-    for (int y = y0; y <= y1; y++) {
-        for (int x = x0; x <= x1; x++) {
-            float qx, qy;
-            rot_src(x, y, c, s, &qx, &qy);
-            const int px = clampi((int)floorf(qx * NAT / PANEL), 0, NAT - 1);
-            const int py = clampi((int)floorf(qy * NAT / PANEL), 0, NAT - 1);
-            *dst++ = fb[s_row_of[py] + s_col_of[px]];
+    const uint16_t *fb = j->fb;
+    const int sx = j->sx, sy = j->sy;
+    while (n > 0) {
+        const int m = n < RUN_SEG ? n : RUN_SEG;
+        int32_t u = lin_at(&j->u, x, y), v = lin_at(&j->v, x, y);
+        for (int i = 0; i < m; i++) {
+            o[i] = fb[(u >> RF) * sx + (v >> RF) * sy];
+            u += du;
+            v += dv;
         }
+        o += m;
+        x += m;
+        n -= m;
     }
 }
-
-// the colour of the CoreS3 frame + border at the point (qx, qy) of the panel with no turn
-static uint16_t frame_at(const uint16_t *fb, float qx, float qy)
+// the same with the point clamped to the frame (the pixels of the chunk outside the circle, the ends of a run)
+static void rot_run_clamp(const rot_job_t *j, uint16_t *o, int n, int x, int y)
 {
-    const float u = qx - PIC_X0, v = qy - PIC_Y0;
-    if (u >= 0 && u < PIC_W && v >= 0 && v < PIC_H) {
-        const int px = clampi((int)(u * LCD_W / PIC_W), 0, LCD_W - 1);
-        const int py = clampi((int)(v * LCD_H / PIC_H), 0, LCD_H - 1);
-        return fb[s_row_of[py] + s_col_of[px]];
+    for (int i = 0; i < n; i++) {
+        const int32_t u = lin_at(&j->u, x + i, y), v = lin_at(&j->v, x + i, y);
+        o[i] = j->fb[clampi(u >> RF, 0, j->w - 1) * j->sx + clampi(v >> RF, 0, j->h - 1) * j->sy];
     }
-    if (u >= -LINE_W && u < PIC_W + LINE_W && v >= -LINE_W && v < PIC_H + LINE_W) {
-        return 0;  // (the dark line round the picture)
+}
+// the pixels a..b-1 of a row that starts at the panel pixel (x0, y): a clamp at the two ends (a step of the sums and
+// a fresh start of them can disagree by one unit at the edge of the frame)
+static void rot_run_safe(const rot_job_t *j, uint16_t *dst, int a, int b, int x0, int y, int32_t du, int32_t dv)
+{
+    if (b - a < 3) {
+        rot_run_clamp(j, dst + a, b - a, x0 + a, y);
+        return;
     }
-    const int x = clampi((int)floorf(qx), 0, PANEL - 1), y = clampi((int)floorf(qy), 0, PANEL - 1);
+    rot_run_clamp(j, dst + a, 1, x0 + a, y);
+    rot_run(j, dst + a + 1, b - a - 2, x0 + a + 1, y, du, dv);
+    rot_run_clamp(j, dst + b - 1, 1, x0 + b - 1, y);
+}
+
+// a row of the round frame (466 or 412): the panel row y, columns x0..x1
+static void rot_row_img(const rot_job_t *j, uint16_t *dst, int x0, int x1, int y)
+{
+    const int n = x1 - x0 + 1;
+    const int32_t du = j->du, dv = j->dv;
+    const int32_t u = lin_at(&j->u, x0, y), v = lin_at(&j->v, x0, y);
+    int a = 0, b = n;
+    span(u, du, 0, j->w << RF, n, &a, &b);
+    span(v, dv, 0, j->h << RF, n, &a, &b);
+    rot_run_clamp(j, dst, a, x0, y);
+    rot_run_safe(j, dst, a, b, x0, y, du, dv);
+    rot_run_clamp(j, dst + b, n - b, x0 + b, y);
+}
+
+// the ambient border at the panel point (x, y) with no turn (clamped to the panel), as lcd_send_frame()
+static inline uint16_t border_at(int x, int y)
+{
+    x = clampi(x, 0, PANEL - 1);
+    y = clampi(y, 0, PANEL - 1);
     if (y < PIC_Y0 || y >= PIC_Y0 + PIC_H) {
         const uint32_t *strip = y < PIC_Y0 ? s_top : s_bot;
         const uint32_t fy = s_fade_y[y];
@@ -1251,16 +1350,50 @@ static uint16_t frame_at(const uint16_t *fb, float qx, float qy)
     }
     return unspread_bus(dim(x < PIC_X0 ? s_left[y - PIC_Y0] : s_right[y - PIC_Y0], s_fade_x[x]));
 }
-
-// the CoreS3 frame at 280 x 372, the line and the ambient border
-static void rot_chunk_frame(uint16_t *dst, const uint16_t *fb, int x0, int x1, int y0, int y1, float c, float s)
+static void rot_border(uint16_t *o, int n, int32_t qx, int32_t qy, int32_t dqx, int32_t dqy)
 {
-    for (int y = y0; y <= y1; y++) {
-        for (int x = x0; x <= x1; x++) {
-            float qx, qy;
-            rot_src(x, y, c, s, &qx, &qy);
-            *dst++ = frame_at(fb, qx, qy);
+    for (int i = 0; i < n; i++) {
+        o[i] = border_at(qx >> RF, qy >> RF);
+        qx += dqx;
+        qy += dqy;
+    }
+}
+
+// a row of the CoreS3 frame at 280 x 372, its dark line and the ambient border (the panel row y, columns x0..x1).
+// Along the row: the border, the line, the picture, the line, the border.
+static void rot_row_frame(const rot_job_t *j, uint16_t *dst, int x0, int x1, int y)
+{
+    const int n = x1 - x0 + 1;
+    const int32_t du = j->du, dv = j->dv, dqx = j->dqx, dqy = j->dqy;
+    const int32_t u = lin_at(&j->u, x0, y), v = lin_at(&j->v, x0, y);
+    const int32_t qx = lin_at(&j->qx, x0, y), qy = lin_at(&j->qy, x0, y);
+    int la = 0, lb = n, pa = 0, pb = n;
+    span(qx, dqx, (PIC_X0 - LINE_W) << RF, (PIC_X0 + PIC_W + LINE_W) << RF, n, &la, &lb);
+    span(qy, dqy, (PIC_Y0 - LINE_W) << RF, (PIC_Y0 + PIC_H + LINE_W) << RF, n, &la, &lb);
+    span(u, du, 0, LCD_W << RF, n, &pa, &pb);
+    span(v, dv, 0, LCD_H << RF, n, &pa, &pb);
+    pa = clampi(pa, la, lb);
+    pb = pa < pb ? clampi(pb, la, lb) : pa;
+    rot_border(dst, la, qx, qy, dqx, dqy);
+    memset(dst + la, 0, (size_t)(pa - la) * 2);
+    rot_run_safe(j, dst, pa, pb, x0, y, du, dv);
+    memset(dst + pb, 0, (size_t)(lb - pb) * 2);
+    rot_border(dst + lb, n - lb, qx + lb * dqx, qy + lb * dqy, dqx, dqy);
+}
+
+// the panel rows y0..y1 at full width (PANEL pixels each) into dst: the circle of each row (s_rx0..s_rx1), black
+// outside it (the glass shows only the circle)
+static void rot_rows(const rot_job_t *j, uint16_t *dst, int y0, int y1)
+{
+    for (int y = y0; y <= y1; y++, dst += PANEL) {
+        const int x0 = s_rx0[y], x1 = s_rx1[y];
+        memset(dst, 0, (size_t)x0 * 2);
+        if (j->frame) {
+            rot_row_frame(j, dst + x0, x0, x1, y);
+        } else {
+            rot_row_img(j, dst + x0, x0, x1, y);
         }
+        memset(dst + x1 + 1, 0, (size_t)(PANEL - 1 - x1) * 2);
     }
 }
 
@@ -1283,6 +1416,75 @@ static void rot_shown(float phi)
     s_frames_done++;
 }
 
+// THE STREAM. A turned frame goes as ONE window (all of the panel) and ONE colour write: the chunks follow each other
+// with CS held low, with no window or command between them (each command of the chunks of lcd_send_*() costs about
+// 0.1 ms of this core). The transactions go to the SPI device of esp_lcd directly; the bus is held for all of the
+// frame, so no other transaction comes between them. (esp_lcd_panel_io_spi_t and its transaction type of ESP-IDF 6.1
+// start with these fields: esp_lcd keeps them private.)
+typedef struct {
+    esp_lcd_panel_io_t base;
+    spi_device_handle_t dev;
+} lcd_io_head_t;
+typedef struct {
+    spi_transaction_t base;
+    struct {
+        unsigned int dc_gpio_level : 1;
+        unsigned int en_trans_done_cb : 1;
+    } flags;
+} lcd_trans_t;
+#define ROT_BUFS 2
+static lcd_trans_t s_rt[ROT_BUFS];
+static int s_rt_sent, s_rt_got;  // the chunks of this frame sent, and their transactions back
+
+static spi_device_handle_t rot_dev(void)
+{
+    return ((lcd_io_head_t *)s_io)->dev;
+}
+// one transaction back (the oldest one)
+static void rot_stream_get(void)
+{
+    spi_transaction_t *t;
+    const int64_t tw = esp_timer_get_time();
+    ESP_ERROR_CHECK(spi_device_get_trans_result(rot_dev(), &t, portMAX_DELAY));
+    s_wait_us += esp_timer_get_time() - tw;
+    s_rt_got++;
+}
+static void rot_stream_begin(void)
+{
+    lcd_window(0, PANEL - 1, 0, PANEL - 1);  // (it also waits for the transfers of esp_lcd before it)
+    ESP_ERROR_CHECK(spi_device_acquire_bus(rot_dev(), portMAX_DELAY));
+    lcd_trans_t h = {.base = {.flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_CS_KEEP_ACTIVE, .length = 32, .user = s_io}};
+    h.base.tx_data[0] = QSPI_OP_COLOR;
+    h.base.tx_data[2] = 0x2C;
+    ESP_ERROR_CHECK(spi_device_polling_transmit(rot_dev(), &h.base));
+    s_rt_sent = s_rt_got = 0;
+}
+// the buffer of chunk k: free when the chunk ROT_BUFS before it is sent
+static uint16_t *rot_stream_buf(int k)
+{
+    while (s_rt_got < k - ROT_BUFS + 1) {
+        rot_stream_get();
+    }
+    return s_dma_buf[k % ROT_BUFS];
+}
+static void rot_stream_put(int k, const uint16_t *buf, int bytes, bool last)
+{
+    lcd_trans_t *t = &s_rt[k % ROT_BUFS];
+    *t = (lcd_trans_t){.base = {.flags = SPI_TRANS_MODE_QIO | (last ? 0 : SPI_TRANS_CS_KEEP_ACTIVE),
+                                .length = (size_t)bytes * 8,
+                                .tx_buffer = buf,
+                                .user = s_io}};
+    ESP_ERROR_CHECK(spi_device_queue_trans(rot_dev(), &t->base, portMAX_DELAY));
+    s_rt_sent++;
+}
+static void rot_stream_end(void)
+{
+    while (s_rt_got < s_rt_sent) {
+        rot_stream_get();
+    }
+    spi_device_release_bus(rot_dev());
+}
+
 // a frame turned by phi (not 0): all chunks of the circle
 static void rot_flush(const uint16_t *fb, int orient, float phi)
 {
@@ -1298,22 +1500,43 @@ static void rot_flush(const uint16_t *fb, int orient, float phi)
         ambient_grid(fb);
         ambient_strips();
     }
-    const float rad = phi * (float)M_PI / 180.0f, c = cosf(rad), s = sinf(rad);
-    for (int k = 0; k < CHUNKS; k++) {
-        const int x0 = s_cx0[k], x1 = s_cx1[k], y0 = k * CHUNK_ROWS;
-        const int y1 = y0 + CHUNK_ROWS - 1 < PANEL - 1 ? y0 + CHUNK_ROWS - 1 : PANEL - 1;
-        uint16_t *dst = dma_next();
-        const int64_t t0 = esp_timer_get_time();
-        if (orient & ORIENT_RHI) {
-            rot_chunk_hi(dst, fb, x0, x1, y0, y1, c, s);
-        } else if (orient & ORIENT_NATIVE) {
-            rot_chunk_native(dst, fb, x0, x1, y0, y1, c, s);
-        } else {
-            rot_chunk_frame(dst, fb, x0, x1, y0, y1, c, s);
-        }
-        s_t_band += esp_timer_get_time() - t0;  // (the flush log: "the band" is the time of the turn)
-        send_rect(x0, x1, y0, y1, dst);
+    const float rad = phi * (float)M_PI / 180.0f, cf = cosf(rad), sf = sinf(rad);
+    const double c = cf, s = sf, mid = PANEL / 2.0;
+    rot_job_t j = {.fb = fb + s_base, .sx = s_sx, .sy = s_sy};
+    j.qx = rot_lin(mid, c, s);
+    j.qy = rot_lin(mid, -s, c);
+    if (orient & ORIENT_RHI) {
+        j.w = j.h = PANEL;
+        j.u = j.qx;
+        j.v = j.qy;
+    } else if (orient & ORIENT_NATIVE) {
+        const double r = (double)NAT / PANEL;
+        j.w = j.h = NAT;
+        j.u = rot_lin(mid * r, c * r, s * r);
+        j.v = rot_lin(mid * r, -s * r, c * r);
+    } else {
+        const double rx = (double)LCD_W / PIC_W, ry = (double)LCD_H / PIC_H;
+        j.w = LCD_W;
+        j.h = LCD_H;
+        j.frame = true;
+        j.u = rot_lin((mid - PIC_X0) * rx, c * rx, s * rx);
+        j.v = rot_lin((mid - PIC_Y0) * ry, -s * ry, c * ry);
     }
+    j.du = lin_dx(&j.u);
+    j.dv = lin_dx(&j.v);
+    j.dqx = lin_dx(&j.qx);
+    j.dqy = lin_dx(&j.qy);
+    rot_stream_begin();
+    for (int k = 0; k < CHUNKS; k++) {
+        const int y0 = k * CHUNK_ROWS, y1 = y0 + CHUNK_ROWS - 1 < PANEL - 1 ? y0 + CHUNK_ROWS - 1 : PANEL - 1;
+        uint16_t *dst = rot_stream_buf(k);
+        const int64_t t0 = esp_timer_get_time();
+        rot_rows(&j, dst, y0, y1);
+        s_t_band += esp_timer_get_time() - t0;  // (the flush log: "the band" is the time of the turn)
+        rot_stream_put(k, dst, (y1 - y0 + 1) * PANEL * 2, k == CHUNKS - 1);
+        mirror_put(0, PANEL - 1, y0, y1, dst);
+    }
+    rot_stream_end();
     s_sum_ok = false;  // (the next frame with phi 0 sends all)
     s_border_all = true;
 }
