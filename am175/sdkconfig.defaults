@@ -12,3 +12,4 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_am175.csv"
 
 # The themes: SETUP > THEME switches CLASSIC and AMOLED NERO (glass on true black; main/theme.c)
 CONFIG_TFN_THEMES=y
+CONFIG_TFN_THEME_DEFAULT=1
