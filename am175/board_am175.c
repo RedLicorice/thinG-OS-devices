@@ -119,6 +119,7 @@ static const char *TAG = "board";
 #define PIN_LCD_D2  GPIO_NUM_6
 #define PIN_LCD_D3  GPIO_NUM_7
 #define PIN_LCD_RST GPIO_NUM_1
+#define PIN_LCD_TE  GPIO_NUM_13  // the tear signal of the panel: high in the blank between two scans
 #define PIN_TP_INT  GPIO_NUM_11
 #define PIN_TP_RST  GPIO_NUM_2
 #define PIN_PA      GPIO_NUM_46
@@ -192,6 +193,85 @@ static volatile int s_shown = -1;
 static int64_t s_wait_us;
 static int64_t s_t_band,
         s_t_hrow;  // (the flush log: the time of the band loads and the row scales)                   // (the flush log: the time spent waiting for a free DMA buffer)           // the orient (with ORIENT_NATIVE) of the last frame: the touch maps by it
+
+// ---------------------------------------------------------------- the tear signal (TE)
+// The panel shows its RAM at 59.5 Hz (a scan of 16.8 ms), row 0 first, and a flush of the round frame takes about the
+// same time. With no sync, the scan crosses the rows that the flush writes, and a moving picture (a scroll) shows a
+// tear line. A start together with the scan is not safe either: at almost the same speed, a little jitter lets the scan
+// pass the flush. So the flush starts when the scan is at the middle of the panel (half a scan after the end of the
+// blank, the falling edge of TE): the scan shows the old rows below, then the next scan follows the flush from row 0
+// half a panel behind it. No tear for a flush of about 1/3 to 1.5 scans. No TE pulse (the StopWatch, a panel fault):
+// no wait.
+#if !SW
+#define TE_WAIT_MS 25  // (a scan is about 17 ms)
+#define TE_GIVE_UP 10  // the frames with no TE pulse before the flush stops to wait for it
+static SemaphoreHandle_t s_te_sem;
+static volatile uint32_t s_te_pulses;
+static volatile int64_t s_te_rise, s_te_high_us, s_te_fall, s_te_period_us = 16800;
+static int s_te_misses;  // the frames in a row with no pulse
+static bool s_te_off;
+static uint32_t s_te_late;  // the frames of the log time with no pulse
+
+static void IRAM_ATTR te_isr(void *arg)
+{
+    (void)arg;
+    const int64_t t = esp_timer_get_time();
+    if (gpio_get_level(PIN_LCD_TE)) {
+        s_te_rise = t;
+        return;
+    }
+    s_te_high_us = t - s_te_rise;
+    if (s_te_fall && t - s_te_fall < 30000) {
+        s_te_period_us = t - s_te_fall;
+    }
+    s_te_fall = t;
+    s_te_pulses++;
+    BaseType_t woke = pdFALSE;
+    xSemaphoreGiveFromISR(s_te_sem, &woke);
+    portYIELD_FROM_ISR(woke);
+}
+
+static void te_init(void)
+{
+    s_te_sem = xSemaphoreCreateBinary();
+    gpio_config_t te = {.pin_bit_mask = 1ULL << PIN_LCD_TE, .mode = GPIO_MODE_INPUT, .intr_type = GPIO_INTR_ANYEDGE};
+    const esp_err_t e = gpio_install_isr_service(0);
+    if (!s_te_sem || gpio_config(&te) != ESP_OK || (e != ESP_OK && e != ESP_ERR_INVALID_STATE) ||
+        gpio_isr_handler_add(PIN_LCD_TE, te_isr, NULL) != ESP_OK) {
+        ESP_LOGW(TAG, "no TE: the flush does not wait for the scan");
+        s_te_off = true;
+    }
+}
+
+// the flush task, before a frame: wait for the start of the next scan
+static void te_wait(void)
+{
+    if (s_te_off) {
+        return;
+    }
+    xSemaphoreTake(s_te_sem, 0);  // (an old pulse: the scan is in the middle of the panel now)
+    if (xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(TE_WAIT_MS)) == pdTRUE) {
+        s_te_misses = 0;
+        const int64_t mid = s_te_fall + s_te_period_us / 2 - esp_timer_get_time();  // (the scan at the middle)
+        if (mid >= 1000) {
+            vTaskDelay(pdMS_TO_TICKS(mid / 1000));
+        }
+        return;
+    }
+    s_te_late++;
+    if (++s_te_misses >= TE_GIVE_UP) {
+        ESP_LOGW(TAG, "no TE pulse in %d frames: the flush does not wait for the scan", TE_GIVE_UP);
+        s_te_off = true;
+    }
+}
+#else
+static void te_init(void)
+{
+}
+static void te_wait(void)
+{
+}
+#endif
 
 void board_round_fit(bool on)
 {
@@ -1080,6 +1160,7 @@ static void flush_task(void *arg)
             xSemaphoreGive(s_flush_idle);
             continue;
         }
+        te_wait();
         const int64_t t0 = esp_timer_get_time();
         if (f.orient & ORIENT_RHI) {
             lcd_send_native_hi(f.fb, f.orient & 0xFF);
@@ -1103,6 +1184,12 @@ static void flush_task(void *arg)
                                                   : "the 320 x 240 frame + border",
                      busy / 1000.0 / frames, s_wait_us / 1000.0 / frames, s_t_band / 1000.0 / frames,
                      s_t_hrow / 1000.0 / frames, f.orient & 0xFF);
+#if !SW
+            ESP_LOGI(TAG, "lcd: TE %u pulses in %d s (high %d us, a scan %d us), %u frames with no pulse%s",
+                     (unsigned)s_te_pulses, (int)((t1 - t_log) / 1000000), (int)s_te_high_us, (int)s_te_period_us,
+                     (unsigned)s_te_late, s_te_off ? ", TE OFF" : "");
+            s_te_pulses = s_te_late = 0;
+#endif
             s_wait_us = s_t_band = s_t_hrow = 0;
             t_log = t1;
             busy = 0;
@@ -1204,6 +1291,7 @@ static void lcd_init(void)
     // uneven touch points; a frame that waited for the bus). Priority 4: below them, equal to the IMU (turns of 1 ms),
     // and above the core-1 workers of the apps (2-3: at 3, CUBBY took half of core 1 from the flush: 13 fps, 0.7 s
     // stops).
+    te_init();
     xTaskCreatePinnedToCore(flush_task, "lcd", 4096, NULL, 4, NULL, 1);
     lcd_job_run(JOB_START, 0);  // (the start list of the panel, on the flush task as each use of the screen bus)
 }
