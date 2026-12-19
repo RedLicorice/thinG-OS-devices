@@ -70,6 +70,7 @@
 #include "pmic_axp2101.h"
 #include "gfx.h"
 #include "settings.h"
+#include "rotate.h"
 
 #if SW
 #include <stdio.h>
@@ -668,8 +669,10 @@ static uint8_t s_fwx[PIC_W] EXT_RAM_BSS_ATTR, s_fwy[PIC_H] EXT_RAM_BSS_ATTR;
 // idx = s_row_of[py] + s_col_of[px]. One pair for the CoreS3 frame (w x h = 240 x 320), one for the round frame.
 static int s_col_of[PANEL] EXT_RAM_BSS_ATTR, s_row_of[PANEL] EXT_RAM_BSS_ATTR;  // (PANEL: the hi round frame)
 static int s_tab_orient = -1;
-static int s_base, s_sx, s_sy;    // the same as a line: idx = s_base + px * s_sx + py * s_sy
-static bool s_border_all = true;  // the next frame of the 320 x 240 frame sends all of the border
+static uint32_t s_sum[CHUNKS] EXT_RAM_BSS_ATTR;  // the check sum of the band of each chunk in the last frame
+static bool s_sum_ok;                            // false: no chunk is skipped (a new mode, a new orientation)
+static int s_base, s_sx, s_sy;                   // the same as a line: idx = s_base + px * s_sx + py * s_sy
+static bool s_border_all = true;                 // the next frame of the 320 x 240 frame sends all of the border
 static void tables_orient(int orient, int w, int h)
 {
     switch (orient) {
@@ -728,6 +731,19 @@ static void tables_orient(int orient, int w, int h)
     }
 }
 
+// the tables of an orientation key (orient_t with ORIENT_NATIVE / ORIENT_RHI); true when they are new (no chunk of the
+// next frame is skipped)
+static bool tables_want(int key, int w, int h)
+{
+    if (s_tab_orient == key) {
+        return false;
+    }
+    tables_orient(key & 0xFF, w, h);
+    s_tab_orient = key;
+    s_sum_ok = false;
+    return true;
+}
+
 // THE BAND (one PSRAM read for each pixel with a stride of a frame row takes about 45 ms a frame in a
 // landscape orientation): before each chunk, the physical source rows a..b of the chunk go into s_band in the order of
 // the memory (a physical row of a landscape frame is a logical column: the outer loop goes along the logical rows, so
@@ -735,8 +751,6 @@ static void tables_orient(int orient, int w, int h)
 #define BAND_ROWS 10
 static uint32_t *s_band;  // BAND_ROWS x NAT, the spread form
 static int s_band_a = -1, s_band_n;
-static uint32_t s_sum[CHUNKS] EXT_RAM_BSS_ATTR;  // the check sum of the band of each chunk in the last frame
-static bool s_sum_ok;                            // false: no chunk is skipped (a new mode, a new orientation)
 // the band of rows a..b; returns its check sum (the pixels and the place of the band)
 static uint32_t band_load(const uint16_t *fb, int a, int b, int w)
 {
@@ -943,6 +957,39 @@ static void dma_unget(void)
     xSemaphoreGive(s_dma_free);
 }
 
+#if CONFIG_TFN_FREE_ROTATE
+// THE PANEL COPY (the console "pshot"): PANEL x PANEL in PSRAM, made at the first "pshot". Each rectangle that goes to
+// the panel goes into it too, in the bus order (the bytes of each pixel swapped = big-endian RGB565, as the frame
+// buffer and "shot"). A skipped chunk keeps its old pixels, as in the RAM of the panel.
+static uint16_t *volatile s_mirror;
+static volatile bool s_mirror_full;  // the next frame sends all chunks (the copy is new, or it was still)
+static volatile bool s_mirror_want;  // "pshot" asks for a still copy
+static volatile bool s_mirror_hold;  // the copy is still (the flush task sets it between two frames)
+static volatile uint32_t s_frames_done;
+static volatile float s_shown_phi;  // phi of the last frame (the touch maps by it)
+
+static void mirror_put(int x0, int x1, int y0, int y1, const uint16_t *src)
+{
+    uint16_t *m = s_mirror;
+    if (!m || s_mirror_hold) {
+        return;
+    }
+    const int w = x1 - x0 + 1;
+    for (int y = y0; y <= y1; y++) {
+        memcpy(m + y * PANEL + x0, src + (y - y0) * w, (size_t)w * 2);
+    }
+}
+#else
+static inline void mirror_put(int x0, int x1, int y0, int y1, const uint16_t *src)
+{
+    (void)x0;
+    (void)x1;
+    (void)y0;
+    (void)y1;
+    (void)src;
+}
+#endif
+
 static void send_rect(int x0, int x1, int y0, int y1, uint16_t *dst)
 {
     const int64_t tw = esp_timer_get_time();
@@ -950,6 +997,7 @@ static void send_rect(int x0, int x1, int y0, int y1, uint16_t *dst)
     s_wait_us += esp_timer_get_time() - tw;
     const int bytes = (x1 - x0 + 1) * (y1 - y0 + 1) * 2;
     esp_lcd_panel_io_tx_color(s_io, (int)((QSPI_OP_COLOR << 24) | (0x2Cu << 8)), dst, bytes);
+    mirror_put(x0, x1, y0, y1, dst);
 }
 static void send_chunk(int c, uint16_t *dst)
 {
@@ -960,11 +1008,7 @@ static void send_chunk(int c, uint16_t *dst)
 // the round frame (412 x 412, turned) scaled to the circle
 static void lcd_send_native(const uint16_t *fb, int orient)
 {
-    if (s_tab_orient != (orient | ORIENT_NATIVE)) {
-        tables_orient(orient, NAT, NAT);
-        s_tab_orient = orient | ORIENT_NATIVE;
-        s_sum_ok = false;
-    }
+    tables_want(orient | ORIENT_NATIVE, NAT, NAT);
     s_hrow_src[0] = s_hrow_src[1] = -1;
     for (int c = 0; c < CHUNKS; c++) {
         const int x0 = s_cx0[c], x1 = s_cx1[c], w = x1 - x0 + 1, y0 = c * CHUNK_ROWS;
@@ -996,12 +1040,7 @@ static void lcd_send_native(const uint16_t *fb, int orient)
 // The circle is the same along both axes: strip c needs the rows s_cx0[c]..s_cx1[c].
 static void lcd_send_native_hi(const uint16_t *fb, int orient)
 {
-    const int key = orient | ORIENT_NATIVE | ORIENT_RHI;
-    if (s_tab_orient != key) {
-        tables_orient(orient, PANEL, PANEL);
-        s_tab_orient = key;
-        s_sum_ok = false;
-    }
+    tables_want(orient | ORIENT_NATIVE | ORIENT_RHI, PANEL, PANEL);
     const int sx = s_sx, sy = s_sy;
     // (OFF. A panel of the 1.75C went dark and came back only after a battery cut. The cause is not proven, but
     // these narrow column windows were the only new kind of panel transfer, and nobody saw them on the glass.
@@ -1059,12 +1098,9 @@ static void lcd_send_native_hi(const uint16_t *fb, int orient)
 // the CoreS3 frame (turned) at 280 x 372 in the middle, the ambient border round it
 static void lcd_send_frame(const uint16_t *fb, int orient)
 {
-    if (s_tab_orient != orient) {
-        tables_orient(orient, LCD_W, LCD_H);
-        s_tab_orient = orient;
+    if (tables_want(orient, LCD_W, LCD_H)) {
         s_ag_ok = false;  // (a new orientation: the border starts again from this frame)
         s_border_all = true;
-        s_sum_ok = false;
     }
     ambient_grid(fb);
     ambient_strips();
@@ -1146,6 +1182,218 @@ static void lcd_send_frame(const uint16_t *fb, int orient)
     s_sum_ok = true;
 }
 
+#if CONFIG_TFN_FREE_ROTATE
+// ---------------------------------------------------------------- THE FREE TURN (rotate.h)
+// A frame with a residual angle phi (not 0) goes through rot_flush(): each panel pixel of the circle gets the colour
+// of the picture with no turn (the paths above) at its point turned by -phi about the panel centre (PANEL / 2,
+// PANEL / 2; glass px: GAP_X is added only in lcd_window). The reference is simple and slow: one float point and one
+// nearest-neighbour read of the frame for each pixel. rot_chunk_hi(), rot_chunk_native() and rot_chunk_frame() fill
+// one chunk (columns x0..x1, rows y0..y1, row after row) of the DMA buffer; c, s = cos, sin of phi. A faster version
+// replaces them and keeps their result (tests/hil/rotbench.py checks it). No chunk is skipped while phi is not 0.
+
+static inline int clampi(int v, int lo, int hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+// the point of the picture with no turn that shows at the panel pixel (x, y): the pixel centre turned by -phi
+static inline void rot_src(int x, int y, float c, float s, float *qx, float *qy)
+{
+    const float dx = (float)x + 0.5f - PANEL / 2.0f, dy = (float)y + 0.5f - PANEL / 2.0f;
+    *qx = PANEL / 2.0f + c * dx + s * dy;
+    *qy = PANEL / 2.0f - s * dx + c * dy;
+}
+
+// the round frame 466 (1:1)
+static void rot_chunk_hi(uint16_t *dst, const uint16_t *fb, int x0, int x1, int y0, int y1, float c, float s)
+{
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            float qx, qy;
+            rot_src(x, y, c, s, &qx, &qy);
+            const int px = clampi((int)floorf(qx), 0, PANEL - 1), py = clampi((int)floorf(qy), 0, PANEL - 1);
+            *dst++ = fb[s_row_of[py] + s_col_of[px]];
+        }
+    }
+}
+
+// the round frame 412, scaled to the circle (nearest neighbour: the path with no turn mixes 2 x 2 pixels)
+static void rot_chunk_native(uint16_t *dst, const uint16_t *fb, int x0, int x1, int y0, int y1, float c, float s)
+{
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            float qx, qy;
+            rot_src(x, y, c, s, &qx, &qy);
+            const int px = clampi((int)floorf(qx * NAT / PANEL), 0, NAT - 1);
+            const int py = clampi((int)floorf(qy * NAT / PANEL), 0, NAT - 1);
+            *dst++ = fb[s_row_of[py] + s_col_of[px]];
+        }
+    }
+}
+
+// the colour of the CoreS3 frame + border at the point (qx, qy) of the panel with no turn
+static uint16_t frame_at(const uint16_t *fb, float qx, float qy)
+{
+    const float u = qx - PIC_X0, v = qy - PIC_Y0;
+    if (u >= 0 && u < PIC_W && v >= 0 && v < PIC_H) {
+        const int px = clampi((int)(u * LCD_W / PIC_W), 0, LCD_W - 1);
+        const int py = clampi((int)(v * LCD_H / PIC_H), 0, LCD_H - 1);
+        return fb[s_row_of[py] + s_col_of[px]];
+    }
+    if (u >= -LINE_W && u < PIC_W + LINE_W && v >= -LINE_W && v < PIC_H + LINE_W) {
+        return 0;  // (the dark line round the picture)
+    }
+    const int x = clampi((int)floorf(qx), 0, PANEL - 1), y = clampi((int)floorf(qy), 0, PANEL - 1);
+    if (y < PIC_Y0 || y >= PIC_Y0 + PIC_H) {
+        const uint32_t *strip = y < PIC_Y0 ? s_top : s_bot;
+        const uint32_t fy = s_fade_y[y];
+        return unspread_bus(dim(strip[x], fy < s_fade_x[x] ? fy : s_fade_x[x]));
+    }
+    return unspread_bus(dim(x < PIC_X0 ? s_left[y - PIC_Y0] : s_right[y - PIC_Y0], s_fade_x[x]));
+}
+
+// the CoreS3 frame at 280 x 372, the line and the ambient border
+static void rot_chunk_frame(uint16_t *dst, const uint16_t *fb, int x0, int x1, int y0, int y1, float c, float s)
+{
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            float qx, qy;
+            rot_src(x, y, c, s, &qx, &qy);
+            *dst++ = frame_at(fb, qx, qy);
+        }
+    }
+}
+
+// before a frame: the requests of "pshot"; returns phi of the frame (0: the paths with no turn)
+static float rot_frame_start(int orient)
+{
+    if (s_mirror_full) {
+        s_mirror_full = false;
+        s_sum_ok = false;
+        s_border_all = true;
+    }
+    s_mirror_hold = s_mirror_want;
+    return rot_residual(orient & 0xFF);
+}
+
+// after a frame
+static void rot_shown(float phi)
+{
+    s_shown_phi = phi;
+    s_frames_done++;
+}
+
+// a frame turned by phi (not 0): all chunks of the circle
+static void rot_flush(const uint16_t *fb, int orient, float phi)
+{
+    const int o = orient & 0xFF;
+    if (orient & ORIENT_RHI) {
+        tables_want(o | ORIENT_NATIVE | ORIENT_RHI, PANEL, PANEL);
+    } else if (orient & ORIENT_NATIVE) {
+        tables_want(o | ORIENT_NATIVE, NAT, NAT);
+    } else {
+        if (tables_want(o, LCD_W, LCD_H)) {
+            s_ag_ok = false;
+        }
+        ambient_grid(fb);
+        ambient_strips();
+    }
+    const float rad = phi * (float)M_PI / 180.0f, c = cosf(rad), s = sinf(rad);
+    for (int k = 0; k < CHUNKS; k++) {
+        const int x0 = s_cx0[k], x1 = s_cx1[k], y0 = k * CHUNK_ROWS;
+        const int y1 = y0 + CHUNK_ROWS - 1 < PANEL - 1 ? y0 + CHUNK_ROWS - 1 : PANEL - 1;
+        uint16_t *dst = dma_next();
+        const int64_t t0 = esp_timer_get_time();
+        if (orient & ORIENT_RHI) {
+            rot_chunk_hi(dst, fb, x0, x1, y0, y1, c, s);
+        } else if (orient & ORIENT_NATIVE) {
+            rot_chunk_native(dst, fb, x0, x1, y0, y1, c, s);
+        } else {
+            rot_chunk_frame(dst, fb, x0, x1, y0, y1, c, s);
+        }
+        s_t_band += esp_timer_get_time() - t0;  // (the flush log: "the band" is the time of the turn)
+        send_rect(x0, x1, y0, y1, dst);
+    }
+    s_sum_ok = false;  // (the next frame with phi 0 sends all)
+    s_border_all = true;
+}
+
+// the touch: a panel point to the point of the picture with no turn (the inverse of the turn on the panel)
+static void rot_touch(int *tx, int *ty)
+{
+    const float phi = s_shown_phi;
+    if (phi == 0.0f) {
+        return;
+    }
+    const float rad = phi * (float)M_PI / 180.0f;
+    float qx, qy;
+    rot_src(*tx, *ty, cosf(rad), sinf(rad), &qx, &qy);
+    *tx = (int)floorf(qx);
+    *ty = (int)floorf(qy);
+}
+
+void board_rot_shown(int *orient, float *phi)
+{
+    *orient = s_shown;
+    *phi = s_shown_phi;
+}
+
+const uint16_t *board_pshot_begin(int *w, int *h)
+{
+    if (!s_mirror) {
+        uint16_t *m = heap_caps_calloc((size_t)PANEL * PANEL, 2, MALLOC_CAP_SPIRAM);
+        if (!m) {
+            return NULL;
+        }
+        s_mirror = m;
+    }
+    // a full frame goes into the copy, then the flush task holds it still between two frames
+    s_mirror_full = true;
+    const uint32_t n0 = s_frames_done;
+    for (int i = 0; i < 300 && s_frames_done - n0 < 2; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    s_mirror_want = true;
+    for (int i = 0; i < 300 && !s_mirror_hold; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (s_frames_done - n0 < 2 || !s_mirror_hold) {
+        board_pshot_end();
+        return NULL;
+    }
+    *w = PANEL;
+    *h = PANEL;
+    return s_mirror;
+}
+
+void board_pshot_end(void)
+{
+    s_mirror_want = false;
+    s_mirror_full = true;  // (the chunks of the still time did not go into the copy)
+}
+#else
+static inline float rot_frame_start(int orient)
+{
+    (void)orient;
+    return 0.0f;
+}
+static inline void rot_shown(float phi)
+{
+    (void)phi;
+}
+static inline void rot_flush(const uint16_t *fb, int orient, float phi)
+{
+    (void)fb;
+    (void)orient;
+    (void)phi;
+}
+static inline void rot_touch(int *tx, int *ty)
+{
+    (void)tx;
+    (void)ty;
+}
+#endif
+
 static void lcd_job(int job, uint8_t arg);
 
 static void flush_task(void *arg)
@@ -1160,9 +1408,12 @@ static void flush_task(void *arg)
             xSemaphoreGive(s_flush_idle);
             continue;
         }
+        const float phi = rot_frame_start(f.orient);  // (the free turn, rotate.h: 0 when it is off)
         te_wait();
         const int64_t t0 = esp_timer_get_time();
-        if (f.orient & ORIENT_RHI) {
+        if (phi != 0.0f) {
+            rot_flush(f.fb, f.orient, phi);
+        } else if (f.orient & ORIENT_RHI) {
             lcd_send_native_hi(f.fb, f.orient & 0xFF);
         } else if (f.orient & ORIENT_NATIVE) {
             lcd_send_native(f.fb, f.orient & 0xFF);
@@ -1170,6 +1421,7 @@ static void flush_task(void *arg)
             lcd_send_frame(f.fb, f.orient & 0xFF);
         }
         s_shown = f.orient;
+        rot_shown(phi);
         // (each 10 s: the frames and the mean time of one flush; the speed of the scale and the border)
         const int64_t t1 = esp_timer_get_time();
         busy += t1 - t0;
@@ -1586,6 +1838,7 @@ static bool panel_to_logical(int tx, int ty, int *lx, int *ly, bool held)
     if (shown < 0) {
         return false;
     }
+    rot_touch(&tx, &ty);  // (the free turn: the point of the picture with no turn)
     const bool nat = shown & ORIENT_NATIVE;
     const int o = shown & 0xFF;
     int W, H, px, py;
