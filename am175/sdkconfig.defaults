@@ -9,3 +9,6 @@ CONFIG_TFN_LCD_PCLK_MHZ=80
 # 32 MB: the slim app slots and a /data of 24.9 MB (partitions_am175.csv)
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_am175.csv"
+
+# The themes: SETUP > THEME switches CLASSIC and AMOLED NERO (glass on true black; main/theme.c)
+CONFIG_TFN_THEMES=y
