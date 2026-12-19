@@ -12,3 +12,7 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_am175.csv"
 
 # Any-angle rotation of the picture (main/rotate.c; the SETUP row ROTATE)
 CONFIG_TFN_FREE_ROTATE=y
+
+# The themes: SETUP > THEME switches CLASSIC and AMOLED NERO (glass on true black; main/theme.c)
+CONFIG_TFN_THEMES=y
+CONFIG_TFN_THEME_DEFAULT=1
