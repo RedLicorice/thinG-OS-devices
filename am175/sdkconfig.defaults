@@ -17,6 +17,10 @@ CONFIG_TFN_FREE_ROTATE=y
 CONFIG_TFN_THEMES=y
 CONFIG_TFN_THEME_DEFAULT=1
 CONFIG_TFN_SCREEN_KEY_DEFAULT=y
+# The dial gestures (main/dial.c): twist the board to turn the menus, knock on it to open; SETUP > DIAL GESTURES is
+# NORMAL by default
+CONFIG_TFN_DIAL=y
+CONFIG_TFN_DIAL_DEFAULT=2
 
 # The iPhone link (main/ios_link.c, the app IPHONE): ANCS, AMS and CTS of a paired iPhone, no app on the phone; SETUP >
 # IPHONE is ON by default. It selects the central role of NimBLE (its GATT client); the board stays a peripheral.
