@@ -28,11 +28,19 @@ CONFIG_TFN_IOS_LINK=y
 CONFIG_BT_NIMBLE_MAX_BONDS=6
 CONFIG_TFN_IOS_LINK_DEFAULT=y
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
+# The own Bluetooth service of an app (main/app_gatt.c, tfn/gatt.h; MINERVA): beside the iPhone link, 3 connections
+# (the iPhone, the phone of the app, one more). A stream of sound (32 KB/s) in notifications: an ATT MTU of 247 (244
+# bytes in a notification, one packet of 251 bytes with the data length extension), and more buffers of NimBLE (in
+# PSRAM).
+CONFIG_TFN_APP_GATT=y
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=48
 # The BLE controller takes its memory only from the internal RAM (no PSRAM option for the ESP32-S3 in ESP-IDF 6.1;
 # the NimBLE host is in PSRAM: CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL). The link keeps the stack on, so its cost
-# is cut: 4 activities (one link, one advertising set, one scan, one spare; 828 bytes each), and no cache of the
-# controller for duplicate scan reports (main/ble_scan.c asks for each report).
-CONFIG_BT_CTRL_BLE_MAX_ACT=4
+# is cut: 5 activities (3 links, one advertising set, one scan; 828 bytes each), and no cache of the controller for
+# duplicate scan reports (main/ble_scan.c asks for each report).
+CONFIG_BT_CTRL_BLE_MAX_ACT=5
 # CONFIG_BT_CTRL_BLE_SCAN_DUPL is not set
 # The power of the always-on link: the BLE controller sleeps between the events (modem sleep), with the main crystal
 # as its clock (the ESP32-S3 of this board has no 32 kHz crystal: GPIO15 is the I2C SDA), powered in the light sleep,
