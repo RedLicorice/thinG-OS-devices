@@ -17,3 +17,23 @@ CONFIG_TFN_FREE_ROTATE=y
 CONFIG_TFN_THEMES=y
 CONFIG_TFN_THEME_DEFAULT=1
 CONFIG_TFN_SCREEN_KEY_DEFAULT=y
+
+# The iPhone link (main/ios_link.c, the app IPHONE): ANCS, AMS and CTS of a paired iPhone, no app on the phone; SETUP >
+# IPHONE is ON by default. It selects the central role of NimBLE (its GATT client); the board stays a peripheral.
+CONFIG_TFN_IOS_LINK=y
+CONFIG_BT_NIMBLE_MAX_BONDS=6
+CONFIG_TFN_IOS_LINK_DEFAULT=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
+# The BLE controller takes its memory only from the internal RAM (no PSRAM option for the ESP32-S3 in ESP-IDF 6.1;
+# the NimBLE host is in PSRAM: CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL). The link keeps the stack on, so its cost
+# is cut: 4 activities (one link, one advertising set, one scan, one spare; 828 bytes each), and no cache of the
+# controller for duplicate scan reports (main/ble_scan.c asks for each report).
+CONFIG_BT_CTRL_BLE_MAX_ACT=4
+# CONFIG_BT_CTRL_BLE_SCAN_DUPL is not set
+# The power of the always-on link: the BLE controller sleeps between the events (modem sleep), with the main crystal
+# as its clock (the ESP32-S3 of this board has no 32 kHz crystal: GPIO15 is the I2C SDA), powered in the light sleep,
+# so the automatic light sleep of the STANDBY (main/power.c) works with the link on.
+CONFIG_BT_CTRL_MODEM_SLEEP=y
+CONFIG_BT_CTRL_MODEM_SLEEP_MODE_1=y
+CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y
+CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
