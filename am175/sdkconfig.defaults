@@ -36,10 +36,17 @@ CONFIG_TFN_APP_GATT=y
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
 CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=48
+# Two advertising sets at the same time (main/ble_adv.c): the iPhone link and the services of the apps, with legacy
+# PDUs. NimBLE extended advertising: the instance 0 (the legacy API of the gamepad and the apps, main/ble_core.c) and
+# 2 more. The data of a set: 31 bytes (legacy PDUs only).
+CONFIG_BT_NIMBLE_EXT_ADV=y
+CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES=2
+CONFIG_BT_NIMBLE_EXT_ADV_MAX_SIZE=31
 # The BLE controller takes its memory only from the internal RAM (no PSRAM option for the ESP32-S3 in ESP-IDF 6.1;
 # the NimBLE host is in PSRAM: CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL). The link keeps the stack on, so its cost
-# is cut: 5 activities (3 links, one advertising set, one scan; 828 bytes each), and no cache of the controller for
-# duplicate scan reports (main/ble_scan.c asks for each report).
+# is cut: 5 activities (828 bytes each): 2 links, the 2 advertising sets and one scan, or 3 links and one scan (a set
+# that cannot run, as with all the connections in use, goes out of the controller: main/ble_adv.c); and no cache of
+# the controller for duplicate scan reports (main/ble_scan.c asks for each report).
 CONFIG_BT_CTRL_BLE_MAX_ACT=5
 # CONFIG_BT_CTRL_BLE_SCAN_DUPL is not set
 # The power of the always-on link: the BLE controller sleeps between the events (modem sleep), with the main crystal
