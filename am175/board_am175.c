@@ -761,6 +761,14 @@ static bool tables_want(int key, int w, int h)
 #define BAND_ROWS 10
 static uint32_t *s_band;  // BAND_ROWS x NAT, the spread form
 static int s_band_a = -1, s_band_n;
+// THE CHECK SUM of a band (a chunk is not sent when its sum is the same as in the last frame): FNV-1a over the pixels.
+// (Not a sum of rotations: a rotate by 5 repeats every 32 pixels, so 64 equal pixels in a row gave the same sum in any
+// colour, and the green of the CLOCK slider stayed on the panel when the knob went back.)
+static inline uint32_t sum_px(uint32_t sum, uint16_t v)
+{
+    return (sum ^ v) * 16777619u;
+}
+
 // the band of rows a..b; returns its check sum (the pixels and the place of the band)
 static uint32_t band_load(const uint16_t *fb, int a, int b, int w)
 {
@@ -777,7 +785,7 @@ static uint32_t band_load(const uint16_t *fb, int a, int b, int w)
             uint32_t *d = s_band + px;
             for (int k = 0; k < n; k++, p += sy, d += w) {
                 const uint16_t v = *p;
-                sum = ((sum << 5) | (sum >> 27)) + v;
+                sum = sum_px(sum, v);
                 *d = spread(__builtin_bswap16(v));
             }
         }
@@ -787,7 +795,7 @@ static uint32_t band_load(const uint16_t *fb, int a, int b, int w)
             uint32_t *d = s_band + k * w;
             for (int px = 0; px < w; px++, p += sx) {
                 const uint16_t v = *p;
-                sum = ((sum << 5) | (sum >> 27)) + v;
+                sum = sum_px(sum, v);
                 d[px] = spread(__builtin_bswap16(v));
             }
         }
@@ -1067,7 +1075,7 @@ static void lcd_send_native_hi(const uint16_t *fb, int orient)
             uint16_t *o = dst + k;
             for (int y = y0; y <= y1; y++, p += sy, o += w) {
                 const uint16_t v = *p;
-                sum = ((sum << 5) | (sum >> 27)) + v;
+                sum = sum_px(sum, v);
                 *o = v;
             }
         }
@@ -1090,7 +1098,7 @@ static void lcd_send_native_hi(const uint16_t *fb, int orient)
             uint16_t *o = dst + (y - y0) * w;
             for (int x = 0; x < w; x++, p += sx) {
                 const uint16_t v = *p;
-                sum = ((sum << 5) | (sum >> 27)) + v;
+                sum = sum_px(sum, v);
                 o[x] = v;
             }
         }
