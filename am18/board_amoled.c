@@ -198,8 +198,11 @@ void board_pmu_log(int secs)
             strlcat(off, OFF[i], sizeof off), strlcat(off, " ", sizeof off);
         }
     }
-    ESP_LOGW(TAG, "pmu: the start: ESP32 reset %d (%s); AXP2101 on 0x%02X (%s) off 0x%02X (%s); A3V3 (sound) %s",
-             s_pmu_rst, rst_name(s_pmu_rst), s_pmu_on, on, s_pmu_off, off, s_a3_off ? "OFF (the guard)" : "on");
+    ESP_LOGW(TAG,
+             "pmu: the start: ESP32 reset %d (%s); AXP2101 on 0x%02X (%s) off 0x%02X (%s); A3V3 (sound) %s; charge "
+             "target %d mV",
+             s_pmu_rst, rst_name(s_pmu_rst), s_pmu_on, on, s_pmu_off, off, s_a3_off ? "OFF (the guard)" : "on",
+             axp2101_charge_cv_mv(s_axp));
     if (secs > 0) {
         // the raw registers: the power path, the charger, the die temperature limit (0x10..0x2F, 0x60..0x6F) and the
         // rails (0x80..0x9F)
@@ -984,6 +987,11 @@ int board_battery(bool *charging, int *mv)
 int board_ext_power(void)
 {
     return axp2101_vbus(s_axp);
+}
+
+bool board_charge_limit(int pct)
+{
+    return axp2101_charge_limit(s_axp, pct);
 }
 
 // the FT3168 INT line (low while it has a touch report)

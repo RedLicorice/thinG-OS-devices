@@ -17,6 +17,8 @@ CONFIG_TFN_FREE_ROTATE=y
 CONFIG_TFN_THEMES=y
 CONFIG_TFN_THEME_DEFAULT=1
 CONFIG_TFN_SCREEN_KEY_DEFAULT=y
+# SETUP > CHARGE LIMIT: the charger stops at 4.0 V (about 80 %) for a longer battery life
+CONFIG_TFN_CHARGE_LIMIT_DEFAULT=80
 # The dial gestures (main/dial.c): twist the board to turn the menus, knock on it to open; SETUP > DIAL GESTURES is
 # NORMAL by default
 CONFIG_TFN_DIAL=y

@@ -536,8 +536,8 @@ void board_pmu_log(int secs)
             strlcat(off, OFF[i], sizeof off), strlcat(off, " ", sizeof off);
         }
     }
-    ESP_LOGW(TAG, "pmu: the start: ESP32 reset %d; AXP2101 on 0x%02X (%s) off 0x%02X (%s)", s_pmu_rst, s_pmu_on, on,
-             s_pmu_off, off);
+    ESP_LOGW(TAG, "pmu: the start: ESP32 reset %d; AXP2101 on 0x%02X (%s) off 0x%02X (%s); charge target %d mV",
+             s_pmu_rst, s_pmu_on, on, s_pmu_off, off, axp2101_charge_cv_mv(s_axp));
     for (int t = 0; t < secs; t++) {
         uint8_t st1 = 0, st2 = 0;
         reg_read(s_axp, 0x00, &st1, 1);
@@ -2379,6 +2379,11 @@ int board_battery(bool *charging, int *mv)
 int board_ext_power(void)
 {
     return axp2101_vbus(s_axp);
+}
+
+bool board_charge_limit(int pct)
+{
+    return axp2101_charge_limit(s_axp, pct);
 }
 
 void board_power_off(void)
