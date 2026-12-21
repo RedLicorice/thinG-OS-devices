@@ -650,6 +650,11 @@ int board_ext_power(void)
     return axp2101_vbus(s_axp);
 }
 
+bool board_charge_limit(int pct)
+{
+    return axp2101_charge_limit(s_axp, pct);
+}
+
 // ---------------------------------------------------------------- resistance meter
 // Port B: G9 (a high output) feeds the reference resistor; G8 = ADC1 channel 7 reads the joint.
 
