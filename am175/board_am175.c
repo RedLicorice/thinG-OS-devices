@@ -166,7 +166,9 @@ static i2c_master_dev_handle_t s_axp, s_tp;
 #endif
 static volatile uint32_t s_key_until;
 static uint32_t s_key_polled;
+#if !SW && !CONFIG_TFN_BOOT_HOLD_OFF
 static bool s_boot_down;
+#endif
 
 static esp_lcd_panel_io_handle_t s_io;
 static SemaphoreHandle_t s_dma_free;
@@ -1953,11 +1955,19 @@ bool board_pwr_key_down(void)
 }
 #else
 // A short push of PWR (AXP2101) or of BOOT (GPIO0) gives a KEY_LATCH_MS pulse (back). A push of 4 s on PWR stops the
-// power (the AXP2101 does it).
+// power (the AXP2101 does it). With CONFIG_TFN_BOOT_HOLD_OFF: BOOT is a key of its own (main_keys.c: a short push is
+// back, a hold of 2 s powers off, an app with app_t.key gets it), and the AXP2101 stops the power after 10 s of PWR.
+#if CONFIG_TFN_BOOT_HOLD_OFF
+bool board_boot_key_down(void)
+{
+    return gpio_get_level(PIN_BOOT) == 0;
+}
+#else
 bool board_boot_key_down(void)
 {
     return false;
 }  // (no second key for CHAT on this board)
+#endif
 
 bool board_pwr_key_down(void)
 {
@@ -1972,11 +1982,13 @@ bool board_pwr_key_down(void)
             }
         }
     }
+#if !CONFIG_TFN_BOOT_HOLD_OFF
     bool boot = gpio_get_level(PIN_BOOT) == 0;
     if (boot && !s_boot_down) {
         s_key_until = now + KEY_LATCH_MS;
     }
     s_boot_down = boot;
+#endif
     return (int32_t)(s_key_until - now) > 0;
 }
 #endif  // SW
