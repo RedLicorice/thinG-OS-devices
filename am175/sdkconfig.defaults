@@ -70,3 +70,10 @@ CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
 # No Israel parts (main/Kconfig.projbuild TFN_REGION_IL): English only, no Hebrew keyboard set, no Hebrew date or
 # Shabbat on the STANDBY, a UTC zone on a fresh board, and no store apps made for Israel only.
 # CONFIG_TFN_REGION_IL is not set
+# The store hides AI LIMITS (it signs in to the Claude and ChatGPT accounts of the owner): "apps rm ai_limits" removes
+# it with its logins
+CONFIG_TFN_STORE_HIDE="ai_limits"
+
+# The keys: a long press of PWR does not power off (the AXP2101 forced off only after 10 s); a hold of BOOT for 2 s
+# powers off, with a countdown on the screen (main/Kconfig.projbuild TFN_BOOT_HOLD_OFF)
+CONFIG_TFN_BOOT_HOLD_OFF=y
