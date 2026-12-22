@@ -29,6 +29,9 @@ CONFIG_TFN_DIAL_DEFAULT=2
 CONFIG_TFN_IOS_LINK=y
 CONFIG_BT_NIMBLE_MAX_BONDS=6
 CONFIG_TFN_IOS_LINK_DEFAULT=y
+# The filter of each iPhone app and the DO NOT DISTURB window (main/notify_apps.inc; /api/notify/apps and
+# /api/notify/dnd for the companion app of the phone)
+CONFIG_TFN_NOTIFY_FILTER=y
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
 # The own Bluetooth service of an app (main/app_gatt.c, tfn/gatt.h; MINERVA): beside the iPhone link, 3 connections
 # (the iPhone, the phone of the app, one more). A stream of sound (32 KB/s) in notifications: an ATT MTU of 247 (244
