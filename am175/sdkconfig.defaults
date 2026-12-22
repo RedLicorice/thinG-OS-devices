@@ -32,6 +32,9 @@ CONFIG_TFN_IOS_LINK_DEFAULT=y
 # The filter of each iPhone app and the DO NOT DISTURB window (main/notify_apps.inc; /api/notify/apps and
 # /api/notify/dnd for the companion app of the phone)
 CONFIG_TFN_NOTIFY_FILTER=y
+# The WPA2 hotspot of the route /api/hotspot (a new random key for each start; the companion app joins it for bulk
+# data)
+CONFIG_TFN_HOTSPOT_ROUTE=y
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
 # The own Bluetooth service of an app (main/app_gatt.c, tfn/gatt.h; MINERVA): beside the iPhone link, 3 connections
 # (the iPhone, the phone of the app, one more). A stream of sound (32 KB/s) in notifications: an ATT MTU of 247 (244
