@@ -35,6 +35,8 @@ CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
 # bytes in a notification, one packet of 251 bytes with the data length extension), and more buffers of NimBLE (in
 # PSRAM).
 CONFIG_TFN_APP_GATT=y
+# BLE NET (main/ble_net.c): an IPv4 link to the companion app of the bonded iPhone over the same Bluetooth link
+CONFIG_TFN_BLE_NET=y
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
 CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=48
