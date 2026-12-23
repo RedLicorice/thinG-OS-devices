@@ -60,6 +60,7 @@
 #include "board_i2c.h"
 #include "board_sd.h"
 #include "gfx.h"
+#include "knob_core.h"
 #include "led_ring.h"
 #include "settings.h"
 
@@ -182,7 +183,7 @@ static struct {
     bool spk_on, spk_hold, codec_runs;
     // the knob (its interrupt)
     volatile int steps;
-    volatile int64_t edge_at[2];
+    knob_t knob;
     volatile bool turned;  // a step with the screen off: it wakes the screen, as a push (board_pwr_key_down)
     // the battery
     adc_oneshot_unit_handle_t adc;
@@ -601,11 +602,9 @@ void board_codec_runs(bool on)
 }
 
 // ---------------------------------------------------------------- the knob and the key
-// Each step of the knob closes the contact of its direction for some ms. The first falling edge after KNOB_QUIET_US with
-// no edge on the pin is a step; the edges after it are the bounce of the contact.
+// Each step of the knob closes the contact of its direction for some ms (knob_core.h finds the steps in the edges).
 // With the screen off, the chip can be in the light sleep, and there only a level wakes it: the pins then have a level
 // interrupt that turns itself off, and a step wakes the screen (it does not move the menu).
-#define KNOB_QUIET_US 3000
 static const gpio_num_t KNOB[2] = {PIN_KNOB_L, PIN_KNOB_R};
 
 static void IRAM_ATTR knob_isr(void *arg)
@@ -616,9 +615,8 @@ static void IRAM_ATTR knob_isr(void *arg)
         s.turned = true;
         return;
     }
-    const int64_t t = esp_timer_get_time(), quiet = t - s.edge_at[k];
-    s.edge_at[k] = t;
-    if (quiet >= KNOB_QUIET_US && gpio_get_level(KNOB[k]) == 0) {
+    const bool low = !gpio_get_level(KNOB[k]), idle = !low && gpio_get_level(KNOB[!k]);
+    if (knob_edge(&s.knob, low, idle, esp_timer_get_time())) {
         s.steps += k ? 1 : -1;
         led_ring_step_isr(k ? 1 : -1);
     }
