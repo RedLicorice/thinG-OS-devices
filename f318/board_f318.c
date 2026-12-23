@@ -10,8 +10,9 @@
 // SD:     SDMMC, 4 bits (CLK 24, CMD 25, D0..D3 20..23).
 // Knob:   a switch with two contacts, not a quadrature encoder: each step to the left closes GPIO3 for a moment, each
 //         step to the right GPIO2. imu.c makes it a left/right tilt (no motion sensor).
-// Key:    BOOT = GPIO61 (low = down) = the button of the wheel (board_pwr_key_down()). The same line is the data line of
-//         the 12 WS2812 LEDs in the base.
+// Key:    BOOT = GPIO61 (low = down), in a small hole of the case: not a key for each day, but it works as the push of the
+//         wheel (board_pwr_key_down()). The knob itself has no push. The line is also the data line of the 12 WS2812
+//         LEDs in the base.
 // Power:  a lithium cell with its charger (no status line) and a slide switch; the cell voltage on GPIO51 (ADC2) through
 //         a 15k / 10k divider. No power latch: the power off is the deep sleep, and the knob wakes the board.
 //

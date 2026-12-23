@@ -22,11 +22,14 @@
 // BOARD_FIXED_ORIENT: no motion sensor for the screen turn (each frame is upright).
 // BOARD_TOUCH_LOGICAL: board_touch_points() gives logical points of the current frame (no turn, no scale in
 // gfx_touch_to_logical()).
-// BOARD_WHEEL: a rotary wheel with a button (board_wheel_pos(), board_pwr_key_down()).
+// BOARD_WHEEL: a rotary wheel (board_wheel_pos()). It has no push: a turn moves, a tap on the glass opens, and the edge
+// swipes go back. The BOOT key (board_pwr_key_down()) is in a small hole of the case.
 #define BOARD_ROUND         1
 #define BOARD_FIXED_ORIENT  1
 #define BOARD_TOUCH_LOGICAL 1
 #define BOARD_WHEEL         1
+// BOARD_WHEEL_PUSH: a push of the wheel is easy to do (the menu tells about it)
+#define BOARD_WHEEL_PUSH 0
 // BOARD_SCREEN_TURN: the user sets the turn of the picture in steps of 90 degrees (SETUP > DISPLAY > ORIENTATION,
 // board_screen_turn_set()): a board with no motion sensor cannot find which side is up.
 #define BOARD_SCREEN_TURN 1

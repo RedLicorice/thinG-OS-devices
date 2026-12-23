@@ -25,6 +25,8 @@
 #define BOARD_FIXED_ORIENT  1
 #define BOARD_TOUCH_LOGICAL 0
 #define BOARD_WHEEL         0
+// BOARD_WHEEL_PUSH: a push of the wheel is easy to do (the menu tells about it)
+#define BOARD_WHEEL_PUSH 0
 // BOARD_SCREEN_TURN: the user sets the turn of the picture in steps of 90 degrees (SETUP > DISPLAY > ORIENTATION,
 // board_screen_turn_set()): a board with no motion sensor cannot find which side is up.
 #define BOARD_SCREEN_TURN 0
