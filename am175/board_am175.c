@@ -541,14 +541,17 @@ void board_pmu_log(int secs)
     ESP_LOGW(TAG, "pmu: the start: ESP32 reset %d; AXP2101 on 0x%02X (%s) off 0x%02X (%s); charge target %d mV",
              s_pmu_rst, s_pmu_on, on, s_pmu_off, off, axp2101_charge_cv_mv(s_axp));
     for (int t = 0; t < secs; t++) {
-        uint8_t st1 = 0, st2 = 0;
+        uint8_t st1 = 0, st2 = 0, gauge = 0;
+        reg_read(s_axp, 0xA4, &gauge, 1);
         reg_read(s_axp, 0x00, &st1, 1);
         reg_read(s_axp, 0x01, &st2, 1);
         static const char *const CHG[] = {"tri", "pre", "cc", "cv", "done", "not", "?", "?"};
         const int tr = axp2101_adc14(s_axp, 0x3C);
-        ESP_LOGW(TAG, "pmu: vbus %d mV, vsys %d mV, bat %d mV; vbus good %d, bat present %d; charge %s; die %d C",
-                 axp2101_adc14(s_axp, 0x38), axp2101_adc14(s_axp, 0x3A), axp2101_adc14(s_axp, 0x34), (st1 >> 5) & 1,
-                 (st1 >> 3) & 1, CHG[st2 & 7], tr >= 0 ? 22 + (7274 - tr) / 20 : -99);
+        ESP_LOGW(TAG,
+                 "pmu: vbus %d mV, vsys %d mV, bat %d mV, gauge %d %%; vbus good %d, bat present %d; charge %s; die %d "
+                 "C",
+                 axp2101_adc14(s_axp, 0x38), axp2101_adc14(s_axp, 0x3A), axp2101_adc14(s_axp, 0x34), gauge,
+                 (st1 >> 5) & 1, (st1 >> 3) & 1, CHG[st2 & 7], tr >= 0 ? 22 + (7274 - tr) / 20 : -99);
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
