@@ -18,6 +18,8 @@ CONFIG_TFN_THEMES=y
 CONFIG_TFN_THEME_DEFAULT=1
 # The home screen is the watch face: the notices at its left, the menu at its right (main/watchface.c)
 CONFIG_TFN_WATCHFACE=y
+# SETUP > UPDATES: new firmware from the update server of the owner (main/updater.c)
+CONFIG_TFN_UPDATER=y
 CONFIG_TFN_SCREEN_KEY_DEFAULT=y
 # SETUP > CHARGE LIMIT: the charger stops at 4.0 V (about 80 %) for a longer battery life
 CONFIG_TFN_CHARGE_LIMIT_DEFAULT=80
