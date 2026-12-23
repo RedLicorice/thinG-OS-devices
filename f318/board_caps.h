@@ -144,3 +144,5 @@
 #define BOARD_RFP_WIRING "../../boards/f318/rfp_wiring.inc"
 // the vibration motor (tfn/haptic.h, board_haptic()): 0 = none
 #define BOARD_HAPTIC 1
+// the LEDs of the ring of lights around the base (led_ring.h, board_led_ring()): 0 = none
+#define BOARD_LED_RING 12

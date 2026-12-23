@@ -150,3 +150,5 @@
 #define BOARD_RFP_WIRING "../../boards/stopwatch/rfp_wiring.inc"
 // the vibration motor (tfn/haptic.h; board_haptic(): the PWM 1 of the M5IOE1 on its pin 9)
 #define BOARD_HAPTIC 1
+// the LEDs of the ring of lights around the base (led_ring.h, board_led_ring()): 0 = none
+#define BOARD_LED_RING 0

@@ -10,11 +10,12 @@
 // SD:     SDMMC, 4 bits (CLK 24, CMD 25, D0..D3 20..23).
 // Knob:   a switch with two contacts, not a quadrature encoder: each step to the left closes GPIO3 for a moment, each
 //         step to the right GPIO2. imu.c makes it a left/right tilt (no motion sensor).
-// Key:    BOOT = GPIO61 (low = down), in a small hole of the case: not a key for each day, but it works as the push of the
-//         wheel (board_pwr_key_down()). The knob itself has no push. The line is also the data line of the 12 WS2812
-//         LEDs in the base.
-// Power:  a lithium cell with its charger (no status line) and a slide switch; the cell voltage on GPIO51 (ADC2) through
-//         a 15k / 10k divider. No power latch: the power off is the deep sleep, and the knob wakes the board.
+// Ring:   12 WS2812 LEDs between the knob and the base, data on GPIO61 (led_ring.c). BOOT, in a small hole of the case, is
+//         on the same line: it works only at the start (the download mode), and the board has no key for the user.
+// Power:  a lithium cell, a slide switch and a TP4055 charger. The charger is alone: its current is a fixed resistor and
+//         its status pin is at ground, so no CHARGE LIMIT is possible. GPIO51 (ADC2) measures the supply after the switch
+//         through a 15k / 10k divider: the cell on the battery, but the USB when it is in (bat_rail.h). No power latch:
+//         the power off is the deep sleep, and the knob wakes the board.
 //
 // THE PICTURE (BOARD_ROUND, BOARD_TOUCH_LOGICAL in board.h). The PPA of the chip scales each frame to the panel:
 // - a round layout (the native frame, 412 x 412): by 14/16 to the whole panel;
@@ -30,6 +31,7 @@
 
 #if CONFIG_TFN_TARGET_F318
 
+#include <math.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -40,6 +42,7 @@
 #include "driver/spi_master.h"
 #include "driver/ledc.h"
 #include "driver/ppa.h"
+#include "driver/usb_serial_jtag.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_lcd_panel_commands.h"
 #include "esp_lcd_panel_io.h"
@@ -53,10 +56,11 @@
 #include "esp_log.h"
 #include "led_strip.h"
 #include "board.h"
-#include "board_bat.h"
+#include "bat_rail.h"
 #include "board_i2c.h"
 #include "board_sd.h"
 #include "gfx.h"
+#include "led_ring.h"
 #include "settings.h"
 
 _Static_assert(LCD_W == 240 && LCD_H == 320, "the JC3636F318 uses the CoreS3 frame: LCD_W 240, LCD_H 320 in board.h");
@@ -82,9 +86,7 @@ static const char *TAG = "board";
 #define PIN_PA      GPIO_NUM_49
 #define PIN_KNOB_L  GPIO_NUM_3
 #define PIN_KNOB_R  GPIO_NUM_2
-#define PIN_BOOT    GPIO_NUM_61
-#define PIN_LEDS    PIN_BOOT
-#define LEDS        12
+#define PIN_LEDS    GPIO_NUM_61  // (and BOOT)
 
 #define BAT_ADC_UNIT ADC_UNIT_2
 #define BAT_ADC_CHAN ADC_CHANNEL_1  // GPIO51
@@ -185,9 +187,11 @@ static struct {
     // the battery
     adc_oneshot_unit_handle_t adc;
     bool adc_tried;
-    float bat_mv;
-    int64_t bat_at;
-} s = {.spk_on = true};
+    bat_rail_t bat;
+    int bat_kept;  // the charge in the store
+    // the ring of lights
+    led_strip_handle_t ring;
+} s = {.spk_on = true, .bat = {.pct = -1}};
 
 // ---------------------------------------------------------------- I2C
 
@@ -616,6 +620,7 @@ static void IRAM_ATTR knob_isr(void *arg)
     s.edge_at[k] = t;
     if (quiet >= KNOB_QUIET_US && gpio_get_level(KNOB[k]) == 0) {
         s.steps += k ? 1 : -1;
+        led_ring_step_isr(k ? 1 : -1);
     }
 }
 
@@ -638,23 +643,39 @@ static void knob_mode(bool sleep)
     }
 }
 
-// The LEDs keep their colours over a restart of the chip (the firmware of the maker turns them on), and TFN OS does not
-// use them: all off, one time. Then the line is the input of the key.
-static void leds_off(void)
+// The LEDs keep their colours over a restart of the chip (the firmware of the maker turns them on): all off first.
+static void ring_init(void)
 {
-    const led_strip_config_t sc = {.strip_gpio_num = PIN_LEDS, .max_leds = LEDS, .led_model = LED_MODEL_WS2812};
+    const led_strip_config_t sc = {
+            .strip_gpio_num = PIN_LEDS, .max_leds = BOARD_LED_RING, .led_model = LED_MODEL_WS2812};
     const led_strip_rmt_config_t rc = {.resolution_hz = 10 * 1000 * 1000};
-    led_strip_handle_t strip;
-    if (led_strip_new_rmt_device(&sc, &rc, &strip) == ESP_OK) {
-        led_strip_clear(strip);
-        led_strip_del(strip);
+    const esp_err_t e = led_strip_new_rmt_device(&sc, &rc, &s.ring);
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "no ring of lights: %s", esp_err_to_name(e));
+        s.ring = NULL;
+        return;
     }
+    gpio_sleep_sel_dis(PIN_LEDS);  // (the line stays low in the light sleep: an edge is a bit for the first LED)
+    led_strip_clear(s.ring);
 }
 
-static void keys_init(void)
+// The first LED of the strip is at the USB connector, and the strip goes clockwise (the drawing of the maker). At the
+// turn 0 the top of the picture is at the USB connector too; a turn of the picture is 3 LEDs.
+void board_led_ring(const uint8_t (*rgb)[3])
 {
-    leds_off();
-    const gpio_config_t in = {.pin_bit_mask = 1ULL << PIN_BOOT | 1ULL << PIN_KNOB_L | 1ULL << PIN_KNOB_R,
+    if (!s.ring) {
+        return;
+    }
+    for (int i = 0; i < BOARD_LED_RING; i++) {
+        led_strip_set_pixel(s.ring, (i + s.turn * BOARD_LED_RING / 4) % BOARD_LED_RING, rgb[i][0], rgb[i][1],
+                            rgb[i][2]);
+    }
+    led_strip_refresh(s.ring);
+}
+
+static void knob_init(void)
+{
+    const gpio_config_t in = {.pin_bit_mask = 1ULL << PIN_KNOB_L | 1ULL << PIN_KNOB_R,
                               .mode = GPIO_MODE_INPUT,
                               .pull_up_en = GPIO_PULLUP_ENABLE};
     ESP_ERROR_CHECK(gpio_config(&in));
@@ -662,21 +683,19 @@ static void keys_init(void)
         ESP_ERROR_CHECK(gpio_isr_handler_add(KNOB[k], knob_isr, (void *)(intptr_t)k));
     }
     knob_mode(false);
-    gpio_wakeup_enable(PIN_BOOT, GPIO_INTR_LOW_LEVEL);  // (from the light sleep; no interrupt)
 }
 
 bool board_boot_key_down(void)
 {
-    return false;  // (no second key: BOOT is the button of the wheel)
+    return false;  // (the line of BOOT is the data line of the ring)
 }
 
+// the board has no key: a step of the knob with the screen off is the push that wakes it
 bool board_pwr_key_down(void)
 {
-    if (s.turned) {
-        s.turned = false;
-        return true;
-    }
-    return gpio_get_level(PIN_BOOT) == 0;
+    const bool t = s.turned;
+    s.turned = false;
+    return t;
 }
 
 int board_wheel_pos(void)
@@ -863,41 +882,55 @@ static bool adc_init(void)
            adc_oneshot_config_channel(s.adc, BAT_ADC_CHAN, &cc) == ESP_OK;
 }
 
-// The charger has no status line, and its end voltage is the one of a full cell: power.c finds the charge from the
-// voltage over time.
+// the supply in mV, or 0 (no reading)
+static float supply_mv(void)
+{
+    int sum = 0, n = 0;
+    for (int i = 0; i < 8; i++) {
+        int raw;
+        if (adc_oneshot_read(s.adc, BAT_ADC_CHAN, &raw) == ESP_OK) {
+            sum += raw;
+            n++;
+        }
+    }
+    return n ? 2.5f * ((float)sum / n * ADC_SPAN_MV / ADC_TOP - ADC_SPAN_MV / 2) : 0;  // (the divider 15k + 10k)
+}
+
 int board_battery(bool *charging, int *mv)
 {
     if (!s.adc_tried) {
         s.adc_tried = true;
+        s.bat_kept = (int)store_get("f318_bat", 50);
         if (!adc_init()) {
             ESP_LOGW(TAG, "battery ADC not available");
             s.adc = NULL;
         }
     }
     const int64_t now = esp_timer_get_time();
-    if (s.adc && (s.bat_at == 0 || now - s.bat_at > 2000000)) {
-        s.bat_at = now;
-        int sum = 0, n = 0;
-        for (int i = 0; i < 8; i++) {
-            int raw;
-            if (adc_oneshot_read(s.adc, BAT_ADC_CHAN, &raw) == ESP_OK) {
-                sum += raw;
-                n++;
+    if (s.adc && (s.bat.at == 0 || now - s.bat.at > 2000000)) {
+        const float v = supply_mv();
+        if (v > 0) {
+            bat_rail_sample(&s.bat, v, usb_serial_jtag_is_connected(), s.bat_kept, now);
+            // (for the next start on the USB; steps of 5 %, so the flash sees few writes)
+            if (fabsf(s.bat.pct - (float)s.bat_kept) >= 5) {
+                s.bat_kept = (int)s.bat.pct;
+                store_set("f318_bat", (uint32_t)s.bat_kept);
             }
-        }
-        if (n) {
-            const float pin = (float)sum / n * ADC_SPAN_MV / ADC_TOP - ADC_SPAN_MV / 2;
-            const float v = 2.5f * pin;  // the divider 15k + 10k
-            s.bat_mv = s.bat_mv == 0 ? v : s.bat_mv + 0.3f * (v - s.bat_mv);
         }
     }
     if (mv) {
-        *mv = (int)s.bat_mv;
+        *mv = (int)s.bat.mv;
     }
     if (charging) {
-        *charging = false;
+        *charging = s.bat.usb && s.bat.pct < 100;
     }
-    return s.bat_mv < 2500 ? -1 : bat_percent(s.bat_mv);  // (-1: no reading)
+    return s.bat.mv < 2500 ? -1 : (int)s.bat.pct;  // (-1: no reading)
+}
+
+int board_ext_power(void)
+{
+    board_battery(NULL, NULL);  // (a new sample when it is due)
+    return s.bat.mv < 2500 ? -1 : s.bat.usb;
 }
 
 bool board_usb_power_out(bool on)
@@ -911,6 +944,9 @@ void board_power_off(void)
 {
     ESP_LOGI(TAG, "power off: deep sleep, the knob wakes the board");
     board_haptic(0);
+    if (s.ring) {
+        led_strip_clear(s.ring);
+    }
     backlight_set(0);
     lcd_job(JOB_SLEEP);
     xSemaphoreTake(s.idle, portMAX_DELAY);  // (no frame after this)
@@ -953,7 +989,8 @@ void board_init(void)
     i2c_init();
     haptic_init();
     tp_init();
-    keys_init();
+    ring_init();
+    knob_init();
     lcd_init();
     ESP_LOGI(TAG, "Guition JC3636F318: round screen 360 x 360 (the frames scaled by the PPA), %d MHz",
              CONFIG_TFN_LCD_PCLK_MHZ);
