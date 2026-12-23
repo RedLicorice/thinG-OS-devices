@@ -1,7 +1,7 @@
 # The Seeed SenseCAP Watcher. Use this file after sdkconfig.defaults, with its own build folder
 # and sdkconfig:
 #   idf.py -B build_wt -D SDKCONFIG=sdkconfig.wt
-#          -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.watcher" build
+#          -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;boards/watcher/sdkconfig.defaults" build
 # 32 MB flash (the build uses 16 MB, the same partition table as the other boards) and 8 MB
 # octal PSRAM, as the 3.49 (sdkconfig.defaults).
 CONFIG_TFN_TARGET_WATCHER=y

@@ -1,7 +1,7 @@
 # The M5Stack CoreS3-SE. Use this file after sdkconfig.defaults, with its own build
 # folder and sdkconfig (see README.md):
 #   idf.py -B build_s3se -D SDKCONFIG=sdkconfig.s3se
-#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.cores3se" build
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/cores3/sdkconfig.defaults" build
 CONFIG_TFN_TARGET_CORES3SE=y
 
 # 8 MB quad PSRAM (ESP32-S3 with an external PSRAM chip), 16 MB flash

@@ -131,7 +131,7 @@ static const char *TAG = "board";
 #define MAD_BGR 0x08
 
 // 40 MHz is the clock of M5GFX and of the ESP-BSP: a frame takes about 31 ms. The CoreS3
-// build uses 80 MHz (sdkconfig.defaults.cores3se): tested on a board with the ILI9342E.
+// build uses 80 MHz (boards/cores3/sdkconfig.defaults): tested on a board with the ILI9342E.
 // 60 or 80 MHz can work (the pins go through the GPIO matrix), but the ILI9342
 // datasheet does not give these values. Do a test on the board before a change.
 #define LCD_HOST     SPI3_HOST

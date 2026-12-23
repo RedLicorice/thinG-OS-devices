@@ -1,7 +1,7 @@
 # The M5Stack Tab5 (ESP32-P4 rev v1.x: two RISC-V cores at 360 MHz, 32 MB PSRAM, 16 MB flash; the radio is an
 # ESP32-C6 on SDIO). Use this file after sdkconfig.defaults, with its own build folder and sdkconfig and the target:
 #   idf.py -B build_tab5 -D IDF_TARGET=esp32p4 -D SDKCONFIG=sdkconfig.tab5
-#          -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.tab5" build
+#          -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;boards/tab5/sdkconfig.defaults" build
 # (the ESP32-S3 values of sdkconfig.defaults, for example the octal PSRAM and the S3 cache, do not apply to the P4)
 CONFIG_IDF_TARGET="esp32p4"
 CONFIG_TFN_TARGET_TAB5=y
@@ -53,10 +53,10 @@ CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y
 # CONFIG_PM_ENABLE is not set
 # CONFIG_FREERTOS_USE_TICKLESS_IDLE is not set
 
-# THE FULL FIRMWARE (all apps built in) with two app slots of 7 MB (partitions_tab5.csv): the app files of the store
+# THE FULL FIRMWARE (all apps built in) with two app slots of 7 MB (boards/tab5/partitions.csv): the app files of the store
 # are for the ESP32-S3 (Xtensa); the P4 (RISC-V) needs its own builds of them (a later step)
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_tab5.csv"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="boards/tab5/partitions.csv"
 
 # the P4 bootloader starts at 0x2000 and must end before the partition table (0x8000): less log text in it
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y

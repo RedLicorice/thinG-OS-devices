@@ -1,7 +1,7 @@
 # The Elecrow CrowPanel Advance 7.0" HMI (ESP32-S3-WROOM-1-N16R8: 16 MB QIO flash, 8 MB octal PSRAM, 800 x 480 RGB565).
 # Use this file after sdkconfig.defaults, with its own build folder and sdkconfig:
 #   idf.py -B build_dev/crow7 -D SDKCONFIG="$PWD/build_dev/crow7/sdkconfig"
-#          -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.crow7" build
+#          -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;boards/crow7/sdkconfig.defaults" build
 CONFIG_TFN_TARGET_CROW7=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y

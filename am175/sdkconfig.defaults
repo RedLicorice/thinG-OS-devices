@@ -6,9 +6,9 @@ CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
 
 # The QSPI clock of the CO5300 (the Waveshare BSP uses 40 MHz; 80 MHz = the AMOLED-1.8, check the colours first)
 CONFIG_TFN_LCD_PCLK_MHZ=80
-# 32 MB: the slim app slots and a /data of 24.9 MB (partitions_am175.csv)
+# 32 MB: the slim app slots and a /data of 24.9 MB (boards/am175/partitions.csv)
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_am175.csv"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="boards/am175/partitions.csv"
 
 # Any-angle rotation of the picture (main/rotate.c; the SETUP row ROTATE)
 CONFIG_TFN_FREE_ROTATE=y

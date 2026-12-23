@@ -24,7 +24,7 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_wide.csv"
 
-# The features of the AMOLED-1.75C (sdkconfig.defaults.amoled175 tells more about each one) that need no motion sensor
+# The features of the AMOLED-1.75C (boards/am175/sdkconfig.defaults tells more about each one) that need no motion sensor
 # and no power chip: the themes, the watch face as the home screen, the updates from the server of the owner, the iPhone
 # link with its notices, the hotspot route, the Bluetooth services of the apps and BLE NET
 CONFIG_TFN_THEMES=y

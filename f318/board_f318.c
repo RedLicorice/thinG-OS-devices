@@ -505,7 +505,7 @@ static void backlight_init(void)
 }
 
 static const st77916_lcd_init_cmd_t INIT[] = {
-#include "../boards/f318/lcd_init.inc"
+#include "lcd_init.inc"
 };
 
 static void panel_init(void)
