@@ -16,6 +16,8 @@ CONFIG_TFN_FREE_ROTATE=y
 # The themes: SETUP > THEME switches CLASSIC and AMOLED NERO (glass on true black; main/theme.c)
 CONFIG_TFN_THEMES=y
 CONFIG_TFN_THEME_DEFAULT=1
+# The home screen is the watch face: the notices at its left, the menu at its right (main/watchface.c)
+CONFIG_TFN_WATCHFACE=y
 CONFIG_TFN_SCREEN_KEY_DEFAULT=y
 # SETUP > CHARGE LIMIT: the charger stops at 4.0 V (about 80 %) for a longer battery life
 CONFIG_TFN_CHARGE_LIMIT_DEFAULT=80
