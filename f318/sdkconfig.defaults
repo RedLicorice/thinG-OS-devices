@@ -1,0 +1,52 @@
+# The Guition JC3636F318 (ESP32-S31: two RISC-V cores at 320 MHz, 16 MB octal PSRAM, 16 MB flash; a knob with a round
+# LCD). Use this file after sdkconfig.defaults, with its own build folder and sdkconfig and the target ("python tfn.py
+# build f318" does it). ESP-IDF 6.1 has the ESP32-S31 as a preview target (idf.py --preview).
+# (the ESP32-S3 values of sdkconfig.defaults, for example the caches of the S3, do not apply to the S31)
+CONFIG_IDF_TARGET="esp32s31"
+CONFIG_TFN_TARGET_F318=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+
+# The PSRAM at the clock of the maker
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_250M=y
+
+# The QSPI clock of the ST77916 (the maker asks for 50 MHz, and the SPI of the chip then runs at 40 MHz too)
+CONFIG_TFN_LCD_PCLK_MHZ=40
+
+# The console: the USB-C port has the USB-Serial-JTAG of the chip on one side of the plug and the USB-OTG on the other
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# Two app slots of 4.5 MB and a /data of 6.9 MB
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_wide.csv"
+
+# The features of the AMOLED-1.75C (sdkconfig.defaults.amoled175 tells more about each one) that need no motion sensor
+# and no power chip: the themes, the watch face as the home screen, the updates from the server of the owner, the iPhone
+# link with its notices, the hotspot route, the Bluetooth services of the apps and BLE NET
+CONFIG_TFN_THEMES=y
+CONFIG_TFN_THEME_DEFAULT=1
+CONFIG_TFN_WATCHFACE=y
+CONFIG_TFN_UPDATER=y
+CONFIG_TFN_SCREEN_KEY_DEFAULT=y
+CONFIG_TFN_IOS_LINK=y
+CONFIG_TFN_IOS_LINK_DEFAULT=y
+CONFIG_TFN_NOTIFY_FILTER=y
+CONFIG_TFN_HOTSPOT_ROUTE=y
+CONFIG_TFN_APP_GATT=y
+CONFIG_TFN_BLE_NET=y
+# CONFIG_TFN_REGION_IL is not set
+CONFIG_TFN_STORE_HIDE="ai_limits"
+
+# NimBLE: the values of the AMOLED-1.75C (3 connections, 2 advertising sets with legacy PDUs, an ATT MTU of 247)
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
+CONFIG_BT_NIMBLE_MAX_BONDS=6
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=48
+CONFIG_BT_NIMBLE_EXT_ADV=y
+CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES=2
+CONFIG_BT_NIMBLE_EXT_ADV_MAX_SIZE=31

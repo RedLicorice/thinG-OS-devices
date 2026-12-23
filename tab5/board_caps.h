@@ -24,6 +24,9 @@
 #define BOARD_FIXED_ORIENT  0
 #define BOARD_TOUCH_LOGICAL 0
 #define BOARD_WHEEL         0
+// BOARD_SCREEN_TURN: the user sets the turn of the picture in steps of 90 degrees (SETUP > DISPLAY > ORIENTATION,
+// board_screen_turn_set()): a board with no motion sensor cannot find which side is up.
+#define BOARD_SCREEN_TURN 0
 // the tablet UI: the menu of icons, the home bar at the bottom edge, the big layouts of the system apps and of
 // the apps
 #define BOARD_UI_TABLET 1
@@ -100,14 +103,21 @@
 #define BOARD_I2S_WS   GPIO_NUM_29
 #define BOARD_I2S_DOUT GPIO_NUM_26
 #define BOARD_I2S_DIN  GPIO_NUM_28
-// the speaker codec: BOARD_SPK_AW88298 = an AW88298, BOARD_SPK_ES8388 = an ES8388; both 0 = an ES8311
+// the speaker codec: BOARD_SPK_AW88298 = an AW88298, BOARD_SPK_ES8388 = an ES8388, BOARD_SPK_ES8389 = an ES8389 with
+// no MCLK; all 0 = an ES8311
 #define BOARD_SPK_AW88298 0
 #define BOARD_SPK_ES8388  1
+#define BOARD_SPK_ES8389  0
+// the codec runs at 48 kHz in slots of 32 bits, two times the rate of the mix (main/rate2x.h): with no MCLK, the ES8389
+// has no setting for 24 kHz, and with slots of 16 bits at 48 kHz its clock is not stable (loud noise)
+#define BOARD_CODEC_2X 0
 // the microphone: BOARD_MIC_SHARED = the ES8311 of the speaker (one device for both), BOARD_MIC_ES7243 = an ES7243
 // (or ES7243E); both 0 = an ES7210 with the inputs BOARD_MIC_SELECT (0 = no ES7210)
 #define BOARD_MIC_SHARED 0
 #define BOARD_MIC_ES7243 0
 #define BOARD_MIC_SELECT (ES7210_SEL_MIC1 | ES7210_SEL_MIC2)
+// the two microphones have opposite signs: audio.c turns the second one (else their mean is almost silence)
+#define BOARD_MIC_OPPOSITE 0
 // a USB host for USB headphones and USB sound cards (usb_phones.c)
 #define BOARD_USB_PHONES 0
 // the camera (webcam.c): 0 = none, 1 = on the camera bus of the chip (esp32-camera), 2 = on the Himax AI chip (SSCMA
