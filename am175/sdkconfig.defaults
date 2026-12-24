@@ -81,3 +81,6 @@ CONFIG_TFN_STORE_HIDE="ai_limits"
 # The keys: a long press of PWR does not power off (the AXP2101 forced off only after 10 s); a hold of BOOT for 2 s
 # powers off, with a countdown on the screen (main/Kconfig.projbuild TFN_BOOT_HOLD_OFF)
 CONFIG_TFN_BOOT_HOLD_OFF=y
+# All the memory of the secure connections (mbedTLS, PSA) in the PSRAM: with the small blocks in the internal RAM, a TLS
+# start next to the Bluetooth link left 1 KB of it, and the BLE controller got no memory
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
