@@ -136,7 +136,8 @@
 // the free GPIO pins for the 315 / 433 MHz modules (the console "rf pin|tx|probe", docs/headers.md; {-1} = none)
 #define BOARD_FREE_PINS {-1}
 // the time register of the clock chip at 0x51 (alarm.c): 0x04 = a PCF85063, 0x02 = a PCF8563 / BM8563, -1 = no driver
-#define BOARD_RTC_REG 0x04
+// (the 1.75C has no clock chip, the plain 1.75 has a PCF85063: the schematic of Waveshare)
+#define BOARD_RTC_REG -1
 // the power log of the AXP2101 in the board driver (board_pmu_log(), board_pmu_a3(): the console "pmu")
 #define BOARD_PMU_LOG 1
 // the wiring data of the radio and bus apps (libs/rfpulse/rfp_board.c: the pads, the sockets, the I2C buses);

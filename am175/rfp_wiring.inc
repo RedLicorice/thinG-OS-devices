@@ -15,13 +15,8 @@ static const rfp_conn_t CONN = {RFP_SHAPE_NONE,
 #define CONN_IR   CONN
 #define CONN_UART CONN
 static const rfp_chip_t CHIPS0[] = {
-        {0x34, "AXP2101 (THE POWER CHIP)"},
-        {0x5A, "CST9217 (THE TOUCH)"},
-        {0x6B, "QMI8658 (THE IMU)"},
-        {0x18, "ES8311 (THE SPEAKER CODEC)"},
-        {0x40, "ES7210 (THE MICROPHONES)"},
-        {0x51, "PCF85063 (THE CLOCK)"},
-        {0, NULL},
+        {0x34, "AXP2101 (THE POWER CHIP)"},   {0x5A, "CST9217 (THE TOUCH)"},      {0x6B, "QMI8658 (THE IMU)"},
+        {0x18, "ES8311 (THE SPEAKER CODEC)"}, {0x40, "ES7210 (THE MICROPHONES)"}, {0, NULL},
 };
 static const rfp_i2c_t I2C[] = {
         {{"THE INTERNAL BUS", "האפיק הפנימי"},

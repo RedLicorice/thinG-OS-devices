@@ -5,7 +5,7 @@
 // Screen: CO5300 AMOLED, 466 x 466 round, QSPI (CS 12, CLK 38, D0..D3 4..7, RESET GPIO1), no backlight (the brightness
 //         is the command 51h). The panel RAM is wider than the glass: the first visible column is 6 (GAP_X).
 // Touch:  CST9217 at 0x5A (INT 11, RESET 2), the X and Y axes mirrored (the BSP).
-// I2C:    one bus (SDA 15, SCL 14): CST9217 0x5A, AXP2101 0x34, ES8311 0x18, ES7210 0x40, QMI8658 0x6B, RTC 0x51.
+// I2C:    one bus (SDA 15, SCL 14): CST9217 0x5A, AXP2101 0x34, ES8311 0x18, ES7210 0x40, QMI8658 0x6B. No clock chip.
 // Power:  AXP2101. This code does not change its rails (the start-up values power the board); it reads the battery and
 //         the PWR key, and it stops the power.
 // Sound:  ES8311 (speaker) and ES7210 (two microphones) on I2S (audio.c); the amplifier on GPIO46 (high = on).
