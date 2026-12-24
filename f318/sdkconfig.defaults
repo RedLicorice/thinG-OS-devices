@@ -30,6 +30,8 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_wide.csv"
 CONFIG_TFN_THEMES=y
 CONFIG_TFN_THEME_DEFAULT=1
 CONFIG_TFN_WATCHFACE=y
+# The start animation: the logo of thinG OS, whose ticks become the ticks of the watch face (main/startup_anim.c)
+CONFIG_TFN_STARTUP_ANIM=y
 CONFIG_TFN_UPDATER=y
 CONFIG_TFN_SCREEN_KEY_DEFAULT=y
 CONFIG_TFN_IOS_LINK=y
