@@ -56,6 +56,7 @@
 #include "esp_log.h"
 #include "led_strip.h"
 #include "board.h"
+#include "adc_s31.h"
 #include "bat_rail.h"
 #include "board_i2c.h"
 #include "board_sd.h"
@@ -91,11 +92,6 @@ static const char *TAG = "board";
 
 #define BAT_ADC_UNIT ADC_UNIT_2
 #define BAT_ADC_CHAN ADC_CHANNEL_1  // GPIO51
-
-// (ESP-IDF 6.1 has no calibration for the ADC of the ESP32-S31. The ADC is a differential one: -2000 mV = 0, 2000 mV =
-// ADC_TOP. A test with the pin at 0 V and at 3.3 V gave 2203 and 4393.)
-#define ADC_TOP     4393
-#define ADC_SPAN_MV 4000
 
 #define TP_ADDR       0x15
 #define TP_COUNT      0x02  // the number of points, then XH XL YH YL
@@ -187,6 +183,7 @@ static struct {
     volatile bool turned;  // a step with the screen off: it wakes the screen, as a push (board_pwr_key_down)
     // the battery
     adc_oneshot_unit_handle_t adc;
+    adc_s31_t adc_cal;
     bool adc_tried;
     bat_rail_t bat;
     int bat_kept;  // the charge in the store
@@ -877,21 +874,14 @@ static bool adc_init(void)
     const adc_oneshot_unit_init_cfg_t uc = {.unit_id = BAT_ADC_UNIT};
     const adc_oneshot_chan_cfg_t cc = {.atten = ADC_ATTEN_DB_0, .bitwidth = ADC_BITWIDTH_DEFAULT};
     return adc_oneshot_new_unit(&uc, &s.adc) == ESP_OK &&
-           adc_oneshot_config_channel(s.adc, BAT_ADC_CHAN, &cc) == ESP_OK;
+           adc_oneshot_config_channel(s.adc, BAT_ADC_CHAN, &cc) == ESP_OK &&
+           adc_s31_init(&s.adc_cal, s.adc, BAT_ADC_CHAN) == ESP_OK;
 }
 
-// the supply in mV, or 0 (no reading)
+// the supply in mV (the divider 15k + 10k), or a value under 0 (no reading)
 static float supply_mv(void)
 {
-    int sum = 0, n = 0;
-    for (int i = 0; i < 8; i++) {
-        int raw;
-        if (adc_oneshot_read(s.adc, BAT_ADC_CHAN, &raw) == ESP_OK) {
-            sum += raw;
-            n++;
-        }
-    }
-    return n ? 2.5f * ((float)sum / n * ADC_SPAN_MV / ADC_TOP - ADC_SPAN_MV / 2) : 0;  // (the divider 15k + 10k)
+    return 2.5f * adc_s31_mv(&s.adc_cal, s.adc, BAT_ADC_CHAN, 32);
 }
 
 int board_battery(bool *charging, int *mv)
@@ -899,6 +889,7 @@ int board_battery(bool *charging, int *mv)
     if (!s.adc_tried) {
         s.adc_tried = true;
         s.bat_kept = (int)store_get("f318_bat", 50);
+        s.bat.trim = (float)store_get("f318_trim", 1000) / 1000;
         if (!adc_init()) {
             ESP_LOGW(TAG, "battery ADC not available");
             s.adc = NULL;
@@ -908,7 +899,10 @@ int board_battery(bool *charging, int *mv)
     if (s.adc && (s.bat.at == 0 || now - s.bat.at > 2000000)) {
         const float v = supply_mv();
         if (v > 0) {
-            bat_rail_sample(&s.bat, v, usb_serial_jtag_is_connected(), s.bat_kept, now);
+            if (bat_rail_sample(&s.bat, v, usb_serial_jtag_is_connected(), s.bat_kept, now)) {
+                store_set("f318_trim", (uint32_t)lroundf(s.bat.trim * 1000));
+                ESP_LOGI(TAG, "battery: a full cell, the trim is %.3f", s.bat.trim);
+            }
             // (for the next start on the USB; steps of 5 %, so the flash sees few writes)
             if (fabsf(s.bat.pct - (float)s.bat_kept) >= 5) {
                 s.bat_kept = (int)s.bat.pct;
