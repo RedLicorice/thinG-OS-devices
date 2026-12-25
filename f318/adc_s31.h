@@ -26,8 +26,8 @@
 #define ADC_S31_SAMPLES 256
 #define ADC_S31_BLOCK   0x11  // the analog registers of ADC2
 // The slope of a chip with no line in its eFuse. The eFuse can hold 0.85 to 1.05, so without a line a voltage reads low.
-// 0.92: a JC3636F318 on the USB (5 V after a Schottky diode, so about 4.62 V) read 4.25 V.
-#define ADC_S31_K 0.92f
+// 0.88: a full cell of a JC3636F318 (a day on the charger, about 4130 mV under the load of the board) reads 3635 mV.
+#define ADC_S31_K 0.88f
 
 typedef struct {
     float w[ADC_S31_BITS];  // the weight of each bit of the comparator, the top bit first
