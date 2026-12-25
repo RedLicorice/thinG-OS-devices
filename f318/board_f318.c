@@ -187,6 +187,7 @@ static struct {
     bool adc_tried;
     bat_rail_t bat;
     int bat_kept;  // the charge in the store
+    int chg_kept;  // the time on the charger in the store (minutes)
     // the ring of lights
     led_strip_handle_t ring;
 } s = {.spk_on = true, .bat = {.pct = -1}};
@@ -890,6 +891,8 @@ int board_battery(bool *charging, int *mv)
         s.adc_tried = true;
         s.bat_kept = (int)store_get("f318_bat", 50);
         s.bat.trim = (float)store_get("f318_trim", 1000) / 1000;
+        s.chg_kept = (int)store_get("f318_chg", 0);
+        s.bat.charged = s.chg_kept * 60000000LL;
         if (!adc_init()) {
             ESP_LOGW(TAG, "battery ADC not available");
             s.adc = NULL;
@@ -903,10 +906,15 @@ int board_battery(bool *charging, int *mv)
                 store_set("f318_trim", (uint32_t)lroundf(s.bat.trim * 1000));
                 ESP_LOGI(TAG, "battery: a full cell, the trim is %.3f", s.bat.trim);
             }
-            // (for the next start on the USB; steps of 5 %, so the flash sees few writes)
-            if (fabsf(s.bat.pct - (float)s.bat_kept) >= 5) {
-                s.bat_kept = (int)s.bat.pct;
-                store_set("f318_bat", (uint32_t)s.bat_kept);
+            // (for the next start; steps of 5 % and of 30 minutes, so the flash sees few writes)
+            const int pct = (int)s.bat.pct, chg = (int)(s.bat.charged / 60000000);
+            if (abs(pct - s.bat_kept) >= 5 || (pct == 100 && s.bat_kept != 100)) {
+                s.bat_kept = pct;
+                store_set("f318_bat", (uint32_t)pct);
+            }
+            if (abs(chg - s.chg_kept) >= 30) {
+                s.chg_kept = chg;
+                store_set("f318_chg", (uint32_t)chg);
             }
         }
     }
