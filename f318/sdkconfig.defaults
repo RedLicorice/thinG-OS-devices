@@ -56,11 +56,14 @@ CONFIG_BT_NIMBLE_EXT_ADV_MAX_SIZE=31
 # start next to the Bluetooth link left 1 KB of it, and the BLE controller got no memory
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 
-# The power of the Bluetooth link that is always on: the controller sleeps between the events. Without this it holds the
-# CPU at its full speed all the time, also with the screen off, and the light sleep of the STANDBY (main/power.c) never
-# runs. Its clock is the main crystal (this board has no 32 kHz crystal).
-CONFIG_BT_CTRL_SLEEP_ENABLE=y
-CONFIG_BT_CTRL_LP_CLK_SRC_MAIN_XTAL=y
+# The Bluetooth controller of this chip must not sleep (no CONFIG_BT_CTRL_SLEEP_ENABLE). With ESP-IDF 6.1 its sleep ended
+# in a "Cache error" while the flash was written, in each update. With its code in the internal RAM that went, but the
+# task "btdm" then waited for ever for the wake up of its hardware (the bits 0-7 of 0x2010d020), with the core 0 stopped.
+# Awake it keeps the CPU at its full speed, which empties the battery in 5 hours. So it goes off with the screen.
+CONFIG_TFN_IOS_REST_ON_BATTERY=y
+# A core that hangs for 30 s starts the chip again: this knob has no key to do it by hand
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
+CONFIG_ESP_TASK_WDT_PANIC=y
 # No DEEP IDLE: under 80 % of the battery it stops the WiFi for 60 s again and again. This knob sits on a desk as the
 # partner of a computer, which then found it only now and then. The light sleep saves the battery and keeps the WiFi.
 CONFIG_TFN_DEEP_IDLE_DEFAULT=0
