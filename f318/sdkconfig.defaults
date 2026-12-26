@@ -61,6 +61,9 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # runs. Its clock is the main crystal (this board has no 32 kHz crystal).
 CONFIG_BT_CTRL_SLEEP_ENABLE=y
 CONFIG_BT_CTRL_LP_CLK_SRC_MAIN_XTAL=y
+# No DEEP IDLE: under 80 % of the battery it stops the WiFi for 60 s again and again. This knob sits on a desk as the
+# partner of a computer, which then found it only now and then. The light sleep saves the battery and keeps the WiFi.
+CONFIG_TFN_DEEP_IDLE_DEFAULT=0
 # This chip needs some ms to go into the light sleep and out of it. An idle time shorter than that made the sleep fail at
 # once, and the idle task then tried again hundreds of times in a second.
 CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP=8
