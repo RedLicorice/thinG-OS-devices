@@ -32,6 +32,7 @@
 #if CONFIG_TFN_TARGET_F318
 
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -186,11 +187,10 @@ static struct {
     adc_s31_t adc_cal;
     bool adc_tried;
     bat_rail_t bat;
-    int bat_kept;  // the charge in the store
-    int chg_kept;  // the time on the charger in the store (minutes)
+    bat_rail_keep_t bat_kept;  // what the store has
     // the ring of lights
     led_strip_handle_t ring;
-} s = {.spk_on = true, .bat = {.pct = -1}};
+} s = {.spk_on = true};
 
 // ---------------------------------------------------------------- I2C
 
@@ -475,9 +475,13 @@ static void lcd_job(int job)
     xSemaphoreGive(s.idle);
 }
 
+// The eye sees light on a curve: with a straight duty the lowest setting of the system (10 of 255) is still a lamp in a
+// dark room. So the duty is the square of the level (128 gives 25 %, 255 gives all). A level above 0 gives 1 % or more:
+// a shorter pulse can be too short for the driver of the LEDs, and the screen must not go black.
 static void backlight_set(uint8_t level)
 {
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, (uint32_t)level * 1023 / 255);
+    const uint32_t duty = (uint32_t)level * level * 1023 / (255 * 255);
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, level && duty < 10 ? 10 : duty);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
 }
 
@@ -885,14 +889,46 @@ static float supply_mv(void)
     return 2.5f * adc_s31_mv(&s.adc_cal, s.adc, BAT_ADC_CHAN, 32);
 }
 
+// what the battery part learned (bat_rail.h), in the settings
+static const struct {
+    const char *key;
+    size_t at;
+    int def, step;  // (step: a smaller change waits, so the flash sees few writes)
+} BAT_KEEP[] = {
+        {"f318_full", offsetof(bat_rail_keep_t, full), BAT_RAIL_FULL_MV, 1},
+        {"f318_empty", offsetof(bat_rail_keep_t, empty), BAT_RAIL_EMPTY_MV, 1},
+        {"f318_spp", offsetof(bat_rail_keep_t, spp), BAT_RAIL_SPP, 1},
+        {"f318_run", offsetof(bat_rail_keep_t, run), BAT_RUN_UNKNOWN, 1},
+        {"f318_bat", offsetof(bat_rail_keep_t, pct), 50, 5},
+        {"f318_chg", offsetof(bat_rail_keep_t, charged), 0, 30},
+};
+
+static int *bat_keep(bat_rail_keep_t *k, int i)
+{
+    return (int *)((char *)k + BAT_KEEP[i].at);
+}
+
+static void bat_save(void)
+{
+    for (int i = 0; i < (int)(sizeof BAT_KEEP / sizeof BAT_KEEP[0]); i++) {
+        const int v = *bat_keep(&s.bat.k, i);
+        int *old = bat_keep(&s.bat_kept, i);
+        if (abs(v - *old) >= BAT_KEEP[i].step || (old == &s.bat_kept.pct && v == 100 && *old != 100)) {
+            ESP_LOGI(TAG, "battery: %s %d -> %d", BAT_KEEP[i].key, *old, v);
+            *old = v;
+            store_set(BAT_KEEP[i].key, (uint32_t)v);
+        }
+    }
+}
+
 int board_battery(bool *charging, int *mv)
 {
     if (!s.adc_tried) {
         s.adc_tried = true;
-        s.bat_kept = (int)store_get("f318_bat", 50);
-        s.bat.trim = (float)store_get("f318_trim", 1000) / 1000;
-        s.chg_kept = (int)store_get("f318_chg", 0);
-        s.bat.charged = s.chg_kept * 60000000LL;
+        for (int i = 0; i < (int)(sizeof BAT_KEEP / sizeof BAT_KEEP[0]); i++) {
+            *bat_keep(&s.bat_kept, i) = (int)store_get(BAT_KEEP[i].key, (uint32_t)BAT_KEEP[i].def);
+        }
+        s.bat.k = s.bat_kept;
         if (!adc_init()) {
             ESP_LOGW(TAG, "battery ADC not available");
             s.adc = NULL;
@@ -902,35 +938,24 @@ int board_battery(bool *charging, int *mv)
     if (s.adc && (s.bat.at == 0 || now - s.bat.at > 2000000)) {
         const float v = supply_mv();
         if (v > 0) {
-            if (bat_rail_sample(&s.bat, v, usb_serial_jtag_is_connected(), s.bat_kept, now)) {
-                store_set("f318_trim", (uint32_t)lroundf(s.bat.trim * 1000));
-                ESP_LOGI(TAG, "battery: a full cell, the trim is %.3f", s.bat.trim);
-            }
-            // (for the next start; steps of 5 % and of 30 minutes, so the flash sees few writes)
-            const int pct = (int)s.bat.pct, chg = (int)(s.bat.charged / 60000000);
-            if (abs(pct - s.bat_kept) >= 5 || (pct == 100 && s.bat_kept != 100)) {
-                s.bat_kept = pct;
-                store_set("f318_bat", (uint32_t)pct);
-            }
-            if (abs(chg - s.chg_kept) >= 30) {
-                s.chg_kept = chg;
-                store_set("f318_chg", (uint32_t)chg);
-            }
+            bat_rail_sample(&s.bat, v, usb_serial_jtag_is_connected(), esp_reset_reason() == ESP_RST_POWERON, now);
+            bat_save();
         }
     }
+    const bool none = s.bat.raw < 2500 || s.bat.k.run == BAT_RUN_NONE;  // (no reading, or no battery in the knob)
     if (mv) {
-        *mv = (int)s.bat.mv;
+        *mv = (int)bat_rail_mv(&s.bat, s.bat.raw);
     }
     if (charging) {
-        *charging = s.bat.usb && s.bat.pct < 100;
+        *charging = !none && s.bat.usb && s.bat.pct < 100;
     }
-    return s.bat.mv < 2500 ? -1 : (int)s.bat.pct;  // (-1: no reading)
+    return none ? -1 : (int)s.bat.pct;
 }
 
 int board_ext_power(void)
 {
     board_battery(NULL, NULL);  // (a new sample when it is due)
-    return s.bat.mv < 2500 ? -1 : s.bat.usb;
+    return s.bat.raw < 2500 ? -1 : s.bat.usb;
 }
 
 bool board_usb_power_out(bool on)

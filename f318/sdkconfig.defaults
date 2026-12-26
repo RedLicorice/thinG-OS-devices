@@ -28,7 +28,7 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_wide.csv"
 # and no power chip: the themes, the watch face as the home screen, the updates from the server of the owner, the iPhone
 # link with its notices, the hotspot route, the Bluetooth services of the apps and BLE NET
 CONFIG_TFN_THEMES=y
-CONFIG_TFN_THEME_DEFAULT=1
+CONFIG_TFN_THEME_DEFAULT=2
 CONFIG_TFN_WATCHFACE=y
 # The start animation: the logo of thinG OS, whose ticks become the ticks of the watch face (main/startup_anim.c)
 CONFIG_TFN_STARTUP_ANIM=y
@@ -55,3 +55,12 @@ CONFIG_BT_NIMBLE_EXT_ADV_MAX_SIZE=31
 # All the memory of the secure connections (mbedTLS, PSA) in the PSRAM: with the small blocks in the internal RAM, a TLS
 # start next to the Bluetooth link left 1 KB of it, and the BLE controller got no memory
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+
+# The power of the Bluetooth link that is always on: the controller sleeps between the events. Without this it holds the
+# CPU at its full speed all the time, also with the screen off, and the light sleep of the STANDBY (main/power.c) never
+# runs. Its clock is the main crystal (this board has no 32 kHz crystal).
+CONFIG_BT_CTRL_SLEEP_ENABLE=y
+CONFIG_BT_CTRL_LP_CLK_SRC_MAIN_XTAL=y
+# This chip needs some ms to go into the light sleep and out of it. An idle time shorter than that made the sleep fail at
+# once, and the idle task then tried again hundreds of times in a second.
+CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP=8
