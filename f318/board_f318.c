@@ -50,12 +50,18 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_st77916.h"
 #include "esp_cache.h"
+#include "esp_cpu.h"
 #include "esp_heap_caps.h"
+#include "esp_private/rtc_clk.h"
+#include "esp_rom_sys.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "hal/wdt_hal.h"
 #include "led_strip.h"
+#include "riscv/rv_utils.h"
+#include "soc/rtc.h"
 #include "board.h"
 #include "adc_s31.h"
 #include "bat_rail.h"
@@ -1019,6 +1025,34 @@ void board_init(void)
     lcd_init();
     ESP_LOGI(TAG, "Guition JC3636F318: round screen 360 x 360 (the frames scaled by the PPA), %d MHz",
              CONFIG_TFN_LCD_PCLK_MHZ);
+}
+
+// A RESTART (esp_restart(), and the one after a panic; the linker option is in main/CMakeLists.txt). ESP-IDF 6.1 resets
+// only the two cores of this chip: its esp_system_reset_modules_on_exit() for the S31 is not written yet. So the DMA of
+// the WiFi and the Bluetooth can still write into the RAM while the next firmware starts. One start then stopped with an
+// abort because a local variable of ESP-IDF had a wrong value (the number of cores, a constant 2), and the bootloader
+// went back to the firmware before the update. This function resets the whole digital part of the chip in its place, as
+// esp_restart_noos_dig() does on the ESP32. The LP domain stays: the note of the last crash is there.
+void IRAM_ATTR __attribute__((noreturn)) __wrap_esp_restart_noos(void)
+{
+    rv_utils_intr_global_disable();
+    // (the RTC watchdog resets the chip when this restart hangs; the bootloader stops it)
+    wdt_hal_context_t w;
+    wdt_hal_init(&w, WDT_RWDT, 0, false);
+    const uint32_t second = rtc_clk_slow_freq_get_hz();
+    wdt_hal_write_protect_disable(&w);
+    wdt_hal_config_stage(&w, WDT_STAGE0, second, WDT_STAGE_ACTION_RESET_SYSTEM);
+    wdt_hal_config_stage(&w, WDT_STAGE1, second, WDT_STAGE_ACTION_RESET_RTC);
+    wdt_hal_set_flashboot_en(&w, true);
+    wdt_hal_enable(&w);
+    wdt_hal_write_protect_enable(&w);
+    const int other = !esp_cpu_get_core_id();
+    esp_cpu_stall(other);
+    rtc_clk_cpu_set_to_default_config();  // (the crystal: the reset stops the PLL)
+    esp_cpu_unstall(other);               // (the stall is in the LP domain: it would stay after the reset)
+    esp_rom_software_reset_system();
+    while (true) {
+    }
 }
 
 #endif  // CONFIG_TFN_TARGET_F318

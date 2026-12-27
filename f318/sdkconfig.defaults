@@ -13,6 +13,17 @@ CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_250M=y
+# The program runs from the PSRAM (4 of its 16 MB; the start copies it there). A program in the flash needs the cache off
+# while the flash is written, and an interrupt of the WiFi or the Bluetooth that reads one constant or variable outside
+# the internal RAM in that time stops the chip with a "Cache error": about 1 update in 20 ended so, in the ROM code of
+# the radio. Nothing here maps the flash (esp_partition_mmap), so the cache now stays on; a new map would bring it back.
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+# One CPU speed: at a change of the speed this chip damages data on the way to or from the PSRAM. The light sleep is what
+# saves the battery (measure again with a later ESP-IDF).
+CONFIG_TFN_CPU_ONE_SPEED=y
+# The software checks the ECDSA signatures: the hardware check also uses the SHA unit, and ESP-IDF 6.1 does not lock it,
+# so a SHA of the other core at that time was wrong (the self-test after an update then refused a good system).
+CONFIG_MBEDTLS_HARDWARE_ECDSA_VERIFY=n
 
 # The QSPI clock of the ST77916 (the maker asks for 50 MHz, and the SPI of the chip then runs at 40 MHz too)
 CONFIG_TFN_LCD_PCLK_MHZ=40
